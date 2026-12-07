@@ -150,20 +150,28 @@ UM = (0,0,0)
 p = 0
 ```
 
-There is no prefilled bottom plume, tanh profile, initial gas layer, or startup
-ramp. The inlet applies the prescribed values at its first native Dirichlet
-application: alpha=0.016667, UG=(0,0,0.3) m/s, and
-UM=(0,0,alphaInlet*gasInletVelocity)=(0,0,0.0050001) m/s.
-The inferred liquid inlet velocity is zero. Thus the gas front enters solely
-from the inlet; it is not planted inside the domain. The finite-resolution CG
-solution and existing diffusion/HPFRT/LD still determine its resolved thickness.
+There is no prefilled bottom plume, tanh profile or initial gas layer.
+Inlet alpha increases smoothly from zero to `alphaInlet` using
 
-Shared inlet/wall rim nodes retain zero UG/UM for no-slip wall consistency;
-alpha remains prescribed uniformly across the inlet. Outlet pressure and
-zero-Neumann scalar conditions are unchanged. Native boundary enforcement
-handles the inlet values during advancement; the fresh-start field before
-that enforcement has zero alpha/UM/pressure and uniform initial UG. The impulsive inlet still produces a pressure/flow
-startup transient; UM is solved normally and is not held at zero.
+\[
+\alpha_{in}(t)=\alpha_{in,final}\,s^2(3-2s),\qquad
+s=\mathrm{clamp}(t/T,0,1),\quad T=\texttt{alphaInletRampTime}.
+\]
+
+The supplied `alphaInletRampTime=0.05` seconds gives zero slope at both ramp
+endpoints. Set it to zero for an instantaneous step. Time is the simulation's
+absolute time, so restarting beyond T does not replay the ramp.
+Inlet UG remains (0,0,gasInletVelocity), while inlet UMz uses
+`alphaIn(t)*gasInletVelocity` to keep reconstructed inlet liquid velocity zero.
+The full inlet targets remain alpha=0.016667 and UGz=0.3 m/s.
+The smooth front enters from the boundary rather than being planted in the
+domain; its resolved thickness also depends on transport/diffusion/LD.
+
+Shared inlet/wall rim nodes retain zero UG/UM for no-slip consistency; inlet
+alpha has the same time ramp everywhere, including the rim. Outlet conditions
+are unchanged. The initial domain has zero alpha/UM/pressure and uniform
+configurable UG. UM is solved normally and is not held at zero. The inlet-flux
+diagnostic uses the same ramp when reporting the prescribed gas flow.
 
 Restart files take precedence. Start without `startFrom` to run this test.
 Set `gasInitialVelocity` in CASEDATA (m/s) for the initial axial UG; horizontal

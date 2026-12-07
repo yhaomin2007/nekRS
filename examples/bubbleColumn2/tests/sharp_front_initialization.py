@@ -1,4 +1,4 @@
-"""Exercise fresh-domain initialization and the actual step-inlet boundary code."""
+"""Exercise fresh-domain initialization and the actual smooth-alpha-inlet boundary code."""
 from pathlib import Path
 import subprocess,tempfile
 case=Path(__file__).resolve().parents[1]
@@ -28,6 +28,9 @@ struct LA {void fill(int n,double value,Mem m){std::fill(m.p,m.p+n,value);}} la;
 struct Platform {LA* linAlg=&la;} env;auto platform=&env;
 struct Parameters {double ugInitial=0;} p;
 #define p_ALPHA_INLET .016667
+#ifndef p_ALPHA_INLET_RAMP_TIME
+#define p_ALPHA_INLET_RAMP_TIME .05
+#endif
 #define p_UG_INLET .3
 struct bcData {const char* fieldName;int id,idxVol;double* usrwrk;double time;
  double uxFluid,uyFluid,uzFluid,nx,ny,nz,pFluid,sScalar;};
@@ -44,13 +47,15 @@ int main(){
  for(int n=0;n<N;++n)assert(pressure[n]==0);
  for(int n=N;n<O;++n)assert(pressure[n]==789);
  double mask[]={1,0};bcData b{};b.usrwrk=mask;b.id=1;
- for(double t:{0.,1e-5,.5})for(int idx:{0,1}){
+ for(double t:{-1.,0.,1e-5,.0125,.025,.0375,.05,.5})for(int idx:{0,1}){
   b.time=t;b.idxVol=idx;
-  b.fieldName="scalar alpha";udfDirichlet(&b);assert(b.sScalar==p_ALPHA_INLET);
+  double x=p_ALPHA_INLET_RAMP_TIME>0?std::max(0.,std::min(1.,t/p_ALPHA_INLET_RAMP_TIME)):1.;
+  double fraction=x*x*(3-2*x);
+  b.fieldName="scalar alpha";udfDirichlet(&b);assert(std::abs(b.sScalar-p_ALPHA_INLET*fraction)<1e-15);
   b.fieldName="scalar ugz";udfDirichlet(&b);double gas=b.sScalar;assert(gas==mask[idx]*p_UG_INLET);
   for(const char* name:{"scalar ugx","scalar ugy"}){b.fieldName=name;udfDirichlet(&b);assert(b.sScalar==0);}
   b.fieldName="fluid velocity";udfDirichlet(&b);assert(b.uxFluid==0 && b.uyFluid==0);
-  assert(std::abs(b.uzFluid-p_ALPHA_INLET*gas)<1e-15); // zero reconstructed inlet UL
+  assert(std::abs(b.uzFluid-p_ALPHA_INLET*fraction*gas)<1e-15); // zero reconstructed inlet UL
  }
  b.id=3;b.idxVol=1;b.fieldName="scalar ugz";udfDirichlet(&b);assert(b.sScalar==0);
  b.fieldName="fluid velocity";udfDirichlet(&b);assert(b.uxFluid==0 && b.uyFluid==0 && b.uzFluid==0);
@@ -58,8 +63,9 @@ int main(){
 '''
 with tempfile.TemporaryDirectory() as t:
  p=Path(t)/'init.cpp';p.write_text(cpp)
- subprocess.run(['g++','-std=c++17','-Wall','-Wextra','-Werror',str(p),'-o',str(p.with_suffix(''))],check=True)
- subprocess.run([str(p.with_suffix(''))],check=True)
+ for duration in (0,.05):
+  subprocess.run(['g++','-std=c++17','-Wall','-Wextra','-Werror',f'-Dp_ALPHA_INLET_RAMP_TIME={duration}',str(p),'-o',str(p.with_suffix(''))],check=True)
+  subprocess.run([str(p.with_suffix(''))],check=True)
 start=u.index('  if (platform->options.getArgs("RESTART FILE NAME").empty())')
 block=u[start:u.index('  bubbleColumn2::initializeHistory()',start)]
 assert block.count('bubbleColumn2::initializeEmptyColumn();')==1
@@ -71,4 +77,4 @@ assert u.index('p.ugInitial = p.ugInlet')<u.index('"gasinitialvelocity", p.ugIni
 assert 'std::isfinite(p.ugInitial)' in u
 assert 'gasInitialVelocity = 0.3' in (case/'bubbleColumn2.par').read_text()
 assert '#include "bubbleColumn2Boundary.oudf"' in (case/'bubbleColumn2.oudf').read_text()
-print('Actual empty-column initializer and step inlet passed: zero alpha/UM/pressure, uniform configurable UGz, zero liquid inlet velocity, no time ramp, wall-rim precedence, strides and restart guard.')
+print('Actual empty-column initializer and ramped inlet passed: zero alpha/UM/pressure, uniform configurable UGz, smooth alpha/UM ramp or zero-duration step, constant UG and zero liquid inlet velocity, wall-rim precedence, strides and restart guard.')

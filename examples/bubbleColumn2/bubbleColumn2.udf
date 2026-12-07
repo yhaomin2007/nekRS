@@ -8,6 +8,7 @@
 void UDF_LoadKernels(deviceKernelProperties& kernelInfo)
 {
   kernelInfo.define("p_ALPHA_INLET") = bubbleColumn2::p.alphaInlet;
+  kernelInfo.define("p_ALPHA_INLET_RAMP_TIME") = bubbleColumn2::p.alphaInletRampTime;
   kernelInfo.define("p_UG_INLET") = bubbleColumn2::p.ugInlet;
   bubbleColumn2::registerKernels(kernelInfo);
 }
@@ -37,15 +38,17 @@ void UDF_Setup0(MPI_Comm, setupAide &)
   platform->par->extract("casedata", "muliquid", p.muLiquid);
   platform->par->extract("casedata", "mugas", p.muGas);
   platform->par->extract("casedata", "alphainlet", p.alphaInlet);
+  platform->par->extract("casedata", "alphainletramptime", p.alphaInletRampTime);
   platform->par->extract("casedata", "gasinletvelocity", p.ugInlet);
   p.ugInitial = p.ugInlet; // Default initial UGz matches the prescribed inlet.
   platform->par->extract("casedata", "gasinitialvelocity", p.ugInitial);
-  nekrsCheck(!(std::isfinite(p.alphaInlet) && p.alphaInlet >= 0.0 && p.alphaInlet <= 1.0
+  nekrsCheck(!(std::isfinite(p.alphaInletRampTime) && p.alphaInletRampTime >= 0.0
+               && std::isfinite(p.alphaInlet) && p.alphaInlet >= 0.0 && p.alphaInlet <= 1.0
                && std::isfinite(p.ugInlet) && std::isfinite(p.ugInitial)
                && std::isfinite(p.rhoLiquid) && p.rhoLiquid > 0.0
                && std::isfinite(p.rhoGas) && p.rhoGas > 0.0),
              platform->comm.mpiComm(), EXIT_FAILURE, "%s",
-             "Sharp-front inlet requires alphaInlet in [0,1], finite gasInletVelocity/gasInitialVelocity and positive densities.\n");
+             "Inlet requires nonnegative finite alphaInletRampTime, alphaInlet in [0,1], finite gas velocities and positive densities.\n");
   platform->par->extract("casedata", "gravityx", p.gravity[0]);
   platform->par->extract("casedata", "gravityy", p.gravity[1]);
   platform->par->extract("casedata", "gravityz", p.gravity[2]);
@@ -157,9 +160,9 @@ void UDF_Setup()
   }
   bubbleColumn2::initializeHistory();
   if (platform->comm.mpiRank() == 0)
-    printf("bubbleColumn2 startup: fresh domain alpha=0 UGz=%g UM=p=0 (restart files take precedence); immediate uniform inlet alpha=%g UGz=%g UMz=%g; no plume or inlet ramp\n",
+    printf("bubbleColumn2 startup: fresh domain alpha=0 UGz=%g UM=p=0 (restart files take precedence); smooth uniform inlet target alpha=%g UGz=%g UMz=%g alphaRampTime=%g s; no domain plume\n",
            bubbleColumn2::p.ugInitial, bubbleColumn2::p.alphaInlet, bubbleColumn2::p.ugInlet,
-           bubbleColumn2::p.alphaInlet*bubbleColumn2::p.ugInlet);
+           bubbleColumn2::p.alphaInlet*bubbleColumn2::p.ugInlet, bubbleColumn2::p.alphaInletRampTime);
   nrs->userSource = &bubbleColumn2::addExplicitSources;
   if (platform->comm.mpiRank() == 0)
     printf("bubbleColumn2 UG: scalars-first order; SEM divergence alpha and SEM gradient material UG transport; scalar EXT1; UM divergence zero\n");

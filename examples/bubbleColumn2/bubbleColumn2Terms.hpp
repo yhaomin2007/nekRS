@@ -16,6 +16,7 @@ struct Parameters {
   dfloat muLiquid;
   dfloat muGas;
   dfloat alphaInlet;
+  dfloat alphaInletRampTime = 0.05;
   dfloat ugInlet;
   dfloat ugInitial = 0.0;
   dfloat gravity[3];
@@ -1589,8 +1590,13 @@ inline void printStabilityMonitors(double time, int tstep)
       inletArea > 0.0 ? inletAlphaIntegral / inletArea : 0.0;
   const dfloat inletQgFlux = nrs->meshV->surfaceAreaNormalMultiplyVectorIntegrate(
       offset, o_inletBoundaryID, o_qg);
+  dfloat inletFraction = 1.0;
+  if (p.alphaInletRampTime > 0.0) {
+    const dfloat s = std::max<dfloat>(0.0, std::min<dfloat>(1.0, time/p.alphaInletRampTime));
+    inletFraction = s*s*(3.0-2.0*s);
+  }
   const dfloat prescribedQgFluxMagnitude =
-      p.alphaInlet * std::abs(p.ugInlet) * inletArea;
+      p.alphaInlet * inletFraction * std::abs(p.ugInlet) * inletArea;
 
   if (platform->comm.mpiRank() == 0) {
     printf("bubbleColumn2 stability step=%d time=%.8e max|divTarget|=%.8e "
