@@ -114,6 +114,8 @@ void UDF_Setup0(MPI_Comm, setupAide &)
   nekrsCheck(!(p.dragAlphaCutoff >= 0.0 && p.dragAlphaCutoff <= 1.0),
              platform->comm.mpiComm(), EXIT_FAILURE, "dragAlphaCutoff must be in [0,1], got %g\n", p.dragAlphaCutoff);
   platform->par->extract("casedata", "bubblediameter", p.bubbleDiameter);
+  platform->par->extract("casedata", "laminardispersionenabled", p.laminarDispersionEnabled);
+  platform->par->extract("casedata", "laminardispersioncoefficient", p.laminarDispersionCoefficient);
   platform->par->extract("casedata", "driftstressenabled", p.driftStressEnabled);
   platform->par->extract("casedata", "mixtureviscouscorrectionenabled",
                          p.mixtureViscousCorrectionEnabled);
@@ -181,6 +183,9 @@ void UDF_Setup()
     printf("bubbleColumn2 mixture drag ramp: startStep=%d rampSteps=%d; "
            "linear step ramp; explicit mixture drag excluded from EXT extrapolation\n",
            bubbleColumn2::p.mixtureDragRampStartStep, bubbleColumn2::p.mixtureDragRampSteps);
+  if (platform->comm.mpiRank() == 0)
+    printf("bubbleColumn2 P-LD: enabled=%d Cdis=%g; explicit UG with paired volume-mixture load; baseline transport unchanged\n",
+           bubbleColumn2::p.laminarDispersionEnabled, bubbleColumn2::p.laminarDispersionCoefficient);
   nrs->postScalar = &bubbleColumn2::postProcessAlpha;
   nrs->scalar->userImplicitLinearTerm = &bubbleColumn2::implicitGasDrag;
   nrs->userProperties = &bubbleColumn2::updateProperties;

@@ -119,3 +119,43 @@ transport and high-degree quadrature, shared-node cancellation, initialization,
 inlet rim agreement, dilute UG, implicit gas drag, explicit mixture drag/ramp,
 VM histories/coefficient pairing, alpha postprocessing and interpolation fallback.
 Full NekRS MPI/GPU build and flow stability require a run on the target system.
+
+
+## P-LD addition to the restored baseline
+
+This case is the `0ec1521` baseline with VM disabled, plus optional P-LD.
+The supplied input enables `laminarDispersionEnabled=1` and
+`laminarDispersionCoefficient=4.545`. Set enabled to 0 to recover the restored
+baseline. Older inputs omitting the switch leave LD off.
+
+The physical gas force per mixture volume is
+
+\[
+\mathbf F_{LD,g}=-\frac34 C_{dis}\rho_l C_D|\mathbf U_g-\mathbf U_l|^2
+\alpha(1-\alpha)(1-1.166\alpha+0.5\alpha^2)\nabla\alpha.
+\]
+
+It matches the current CG/DG P-LD kernel, including `(1-alpha)`, with the
+Schiller–Naumann Cd and Cdis=4.545. The gas source receives
+`F_LD,g/[alpha*(rhoGas+c)]`, where c is the baseline ramped VM added inertia;
+alpha cancels analytically. `opSEM::strongGrad` supplies the assembled alpha
+gradient. Zero slip gives zero force without division by slip or alphaFloor.
+No extra low-alpha mask is introduced. The coefficient uses bounded alpha.
+
+The equal/opposite liquid reaction enters the **volume-averaged** UM equation
+as `(1/rhoGas-1/rhoLiquid)*F_LD,g`. This uses physical phase densities; the
+native RHS still supplies its normal rhoPressure multiplier. LD is separate
+from the drag-only buffer, so drag history freezing and mixture-drag switches
+or ramps do not alter it. Gas LD uses baseline scalar EXT1; UM LD uses native
+source EXT. No lift or alpha diffusion model is added.
+
+All original convection, scalar EXT1, drag, pressure, viscosity, outlet ramp,
+alpha filters and plume/inlet settings are retained. VM stays off in the
+supplied input. No initial-velocity or inlet-ramp experiments are included.
+This is an explicit force addition, not a guarantee of long-time stability.
+Clear the case cache before rebuilding and start fresh for the comparison.
+
+`tests/laminar_dispersion.py` checks the actual LD and UM assembly kernels
+against independent phase-force balances, signs, both SN Reynolds branches,
+density ratios, VM scaling, zero slip, alpha endpoints and padding. Optional
+OCCA Serial execution and CUDA translation are enabled with OCCA_DIR.

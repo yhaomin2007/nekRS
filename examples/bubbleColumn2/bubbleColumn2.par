@@ -110,6 +110,10 @@ gasPressureGradientFilterEnabled = 0
 gasPressureGradientFilterWeight = 0.2
 dragEnabled = 1.0
 bubbleDiameter = 3.0e-3
+# P-LD momentum force, with the paired liquid reaction in volume-mixture UM.
+# Set enabled=0 to recover the restored VM-off baseline.
+laminarDispersionEnabled = 1
+laminarDispersionCoefficient = 4.545
 # Set to 0.0 to omit kinematic drift-stress divergence from volume momentum.
 driftStressEnabled = 1.0
 virtualMassEnabled = 0

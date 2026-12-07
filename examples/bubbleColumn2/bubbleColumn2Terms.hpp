@@ -55,6 +55,8 @@ struct Parameters {
   dfloat dragSlipLimitEnabled = 0.0;
   dfloat dragSlipMaximum = 1.0;
   dfloat bubbleDiameter;
+  int laminarDispersionEnabled = 0;
+  dfloat laminarDispersionCoefficient = 4.545;
   dfloat driftStressEnabled;
   dfloat mixtureViscousCorrectionEnabled = 0.0;
   dfloat virtualMassEnabled;
@@ -93,6 +95,8 @@ static deviceMemory<dfloat> o_gradUl;
 static deviceMemory<dfloat> o_virtualMassRelativeAcceleration, o_liquidAcceleration;
 static deviceMemory<dfloat> o_qg;
 static deviceMemory<dfloat> o_gradUg;
+static deviceMemory<dfloat> o_gradAlphaLD;
+static occa::kernel addLaminarDispersionKernel;
 static deviceMemory<dfloat> o_gradP;
 static deviceMemory<dfloat> o_gradPStrong, o_gradPWeak;
 static deviceMemory<dfloat> o_gasPressureInletMask, o_inletVelocityWeight;
@@ -195,6 +199,7 @@ inline void registerKernels(deviceKernelProperties &kernelInfo)
   if (platform->options.compareArgs("REGISTER ONLY", "TRUE")) {
     platform->kernelRequests.add(request, fileName, kernelInfo);
   } else {
+    addLaminarDispersionKernel = platform->kernelRequests.load(request, "addLaminarDispersion");
     vectorMagnitudeKernel = platform->kernelRequests.load(request, "vectorMagnitude");
     buildMixtureStressCorrectionKernel = platform->kernelRequests.load(request, "buildMixtureStressCorrection");
     addMixtureStressCorrectionKernel = platform->kernelRequests.load(request, "addMixtureStressCorrection");
@@ -225,6 +230,18 @@ inline void registerKernels(deviceKernelProperties &kernelInfo)
 inline void allocate()
 {
   const dlong offset = nrs->fieldOffset;
+  nekrsCheck((p.laminarDispersionEnabled != 0 && p.laminarDispersionEnabled != 1)
+                 || !std::isfinite(p.laminarDispersionCoefficient)
+                 || p.laminarDispersionCoefficient < 0.0,
+             platform->comm.mpiComm(), EXIT_FAILURE, "%s",
+             "Laminar dispersion requires enabled=0/1 and a finite nonnegative coefficient.\n");
+  if (p.laminarDispersionEnabled) {
+    nekrsCheck(!std::isfinite(p.muLiquid) || p.muLiquid <= 0.0
+                   || !std::isfinite(p.bubbleDiameter) || p.bubbleDiameter <= 0.0,
+               platform->comm.mpiComm(), EXIT_FAILURE, "%s",
+               "Laminar dispersion requires positive liquid viscosity and bubble diameter.\n");
+  }
+
   nekrsCheck(nrs->meshV->cubNq < 2 * nrs->meshV->N + 1
                  || !platform->options.compareArgs("ADVECTION TYPE", "CUBATURE"),
              platform->comm.mpiComm(), EXIT_FAILURE,
@@ -316,6 +333,7 @@ inline void allocate()
   o_liquidAcceleration.resize(3 * offset);
   o_qg.resize(3 * offset);
   o_gradUg.resize(9 * offset);
+  if (p.laminarDispersionEnabled) o_gradAlphaLD.resize(3 * offset);
   o_gradP.resize(3 * offset);
   {
     auto mesh = nrs->meshV;
@@ -614,6 +632,18 @@ inline void evaluatePointwiseTerms()
                            o_dragLambda,
                            o_mixtureInterphaseAcceleration,
                            o_mixtureDragSource);
+
+  if (p.laminarDispersionEnabled) {
+    opSEM::strongGrad(mesh, offset, alpha, o_gradAlphaLD);
+    // Preserve the baseline gas inertia; add the physical volume-average LD
+    // reaction separately from the existing drag-only history/ramp buffer.
+    addLaminarDispersionKernel(mesh->Nlocal, offset,
+        p.rhoLiquid, p.rhoGas, p.muLiquid, p.bubbleDiameter,
+        p.virtualMassEnabled * virtualMassRampFactor(nrs->tstep)
+            * p.virtualMassCoefficient,
+        p.laminarDispersionCoefficient, alpha, o_ug, o_ul, o_gradAlphaLD,
+        o_ugSource, o_mixtureInterphaseAcceleration);
+  }
 
   evaluateGasCubatureTransport(true);
   platform->linAlg->axpby(mesh->Nlocal, -1.0, o_gasTransport, 0.0, o_alphaSource);
