@@ -106,6 +106,10 @@ gasPressureGradientFilterEnabled = 0
 gasPressureGradientFilterWeight = 0.2
 dragEnabled = 1.0
 bubbleDiameter = 3.0e-3
+# P-LD with Schiller-Naumann Cd; explicit momentum force, not alpha diffusion.
+# The liquid reaction is included through Method2's volume-mixture force.
+laminarDispersionEnabled = 1
+laminarDispersionCoefficient = 4.545
 # Set to 0.0 to omit kinematic drift-stress divergence from volume momentum.
 driftStressEnabled = 1.0
 virtualMassEnabled = 0

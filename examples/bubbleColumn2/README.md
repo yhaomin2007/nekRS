@@ -71,6 +71,73 @@ records its gas-volume change. Historical conservation CSV filter columns
 are retained as zeros for compatibility. The old standalone filter source
 files are unused by the active case.
 
+## Laminar dispersion (P-LD)
+
+The supplied input enables the same P-LD closure used by the current CG/DG
+cases, with Schiller–Naumann drag coefficient and Cdis=4.545:
+
+```ini
+laminarDispersionEnabled = 1
+laminarDispersionCoefficient = 4.545
+```
+
+Omitting the enabled key leaves LD off for older inputs. Set it to 0 for a
+baseline comparison; coefficient 0 also gives no force. No lift is added.
+With ur=UG-UL and beta=1-alpha, define the physical force per mixture volume
+
+\[
+\mathbf F_{LD,g}=-\frac34 C_{dis}\rho_l C_D|\mathbf u_r|^2
+\alpha\beta(1-1.166\alpha+0.5\alpha^2)\nabla\alpha,
+\qquad \mathbf F_{LD,l}=-\mathbf F_{LD,g}.
+\]
+
+The beta factor is included, matching the current production kernel in
+`bubbleColumn`, rather than its older README formula which omits beta.
+Reference: Fazeli et al., *Laminar dispersion force effects on two-fluid
+modelling and simulation of bubble column hydrodynamics*, DOI:
+https://doi.org/10.1016/j.ijmultiphaseflow.2025.105590.
+This is the P-LD/SN choice, not the MP-LD/Tomiyama Cdis=3.2 choice.
+
+UG receives the explicit acceleration
+
+\[
+\mathbf a_{LD,g}=\frac{\mathbf F_{LD,g}}
+ {\alpha[\rho_g+c(step)]},\qquad
+c(step)=virtualMassEnabled\,ramp(step)\,C_{VM}\rho_l.
+\]
+
+The alpha factor cancels analytically. There is no extra division by
+alphaFloor or low-alpha cutoff; the limiting gas acceleration is finite at
+alpha=0. Cd*|ur|^2 is evaluated without dividing by slip, so zero slip gives
+exactly zero LD. The same assembled `opSEM::strongGrad(alpha)` supplies all
+three components. Alpha is bounded to [0,1] inside the coefficient; the gradient
+comes from the transported alpha field, as in the other cases.
+
+Method2's native UM is a **volume average**, so its paired LD acceleration is
+
+\[
+\mathbf a_{LD,m}=\left(\frac1{\rho_g}-\frac1{\rho_l}\right)\mathbf F_{LD,g}.
+\]
+
+It vanishes for equal phase densities and at alpha=0/1. It does not vanish for
+unequal densities merely because physical phase forces are equal/opposite.
+The UM load uses the physical gas density, not the VM effective gas inertia;
+NekRS supplies its usual rhoPressure multiplier when assembling the velocity
+RHS. LD is added to the interphase acceleration buffer, not the drag-only
+buffer, and is not modified by the mixture-drag switch/ramp/history freezing.
+
+The gas source uses the existing scalar EXT1; UM LD follows native source EXT.
+The source fields are evaluated before scalar advancement, consistently with
+the current one-pass method. This is a momentum force, not an additional
+alpha diffusion/filter, and changes no convection or pressure algorithm.
+VM remains off in the supplied input. Explicit LD can impose a timestep
+restriction; full target runs and stripe/stability improvement remain unverified.
+
+`python3 tests/laminar_dispersion.py` checks the actual LD and UM force kernels
+against phase-force balances, including the beta factor, both SN Reynolds
+branches, zero slip, pure/dilute alpha, VM normalization, density ratios,
+source signs and padded strides.
+
 ## Initial and boundary conditions
 
 Fresh starts use the same plume alpha/UG fields and parameters as method1:
