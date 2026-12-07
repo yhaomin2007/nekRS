@@ -17,9 +17,6 @@ struct Parameters {
   dfloat muGas;
   dfloat alphaInlet;
   dfloat ugInlet;
-  dfloat ugInitial = 0.0;
-  dfloat initialPlumeHeight = 0.05;
-  dfloat initialPlumeThickness = 0.01;
   dfloat gravity[3];
   dfloat alphaFloor;
   dfloat alphaClippingEnabled;
@@ -157,7 +154,7 @@ static occa::kernel reconstructGasVelocityKernel;
 static occa::kernel postProcessGasVelocityKernel;
 static occa::kernel clipAlphaKernel;
 static occa::kernel clipVectorMagnitudeKernel;
-static occa::kernel initializePlumeKernel, buildGasFluxKernel, addGasStressKernel;
+static occa::kernel buildGasFluxKernel, addGasStressKernel;
 static occa::kernel buildLiquidVelocityKernel;
 static occa::kernel updateVirtualMassHistoryKernel;
 static occa::kernel buildEquationTermsKernel;
@@ -190,7 +187,6 @@ inline void registerKernels(deviceKernelProperties &kernelInfo)
         platform->kernelRequests.load(request, "clipVectorMagnitude");
     buildGasFluxKernel = platform->kernelRequests.load(request, "buildGasFlux");
     addGasStressKernel = platform->kernelRequests.load(request, "addGasStress");
-    initializePlumeKernel = platform->kernelRequests.load(request, "initializePlume");
     buildLiquidVelocityKernel = platform->kernelRequests.load(request, "buildLiquidVelocity");
     updateVirtualMassHistoryKernel =
         platform->kernelRequests.load(request, "updateVirtualMassHistory");
@@ -710,6 +706,18 @@ inline void captureAlphaAdvectionDiagnostics()
   // Preserve element-local native values for downstream mass-assembly diagnostics.
   evaluateNativeAlphaAdvection(o_alphaNativeAdvectionDiagnostic, false);
   alphaAdvectionDiagnosticStep = nrs->tstep;
+}
+
+// Fresh start: no gas-filled plume or prescribed phase velocity in the domain.
+// Native Dirichlet handling imposes the inlet step during time advancement.
+inline void initializeEmptyColumn()
+{
+  const dlong N = nrs->meshV->Nlocal;
+  for (const char *name : {"alpha", "ugx", "ugy", "ugz"}) {
+    platform->linAlg->fill(N, 0.0, nrs->scalar->o_solution(name));
+  }
+  platform->linAlg->fill(3*nrs->fieldOffset, 0.0, nrs->fluid->o_U);
+  platform->linAlg->fill(N, 0.0, nrs->fluid->o_P);
 }
 
 inline void initializeHistory()

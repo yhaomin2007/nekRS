@@ -38,19 +38,12 @@ void UDF_Setup0(MPI_Comm, setupAide &)
   platform->par->extract("casedata", "mugas", p.muGas);
   platform->par->extract("casedata", "alphainlet", p.alphaInlet);
   platform->par->extract("casedata", "gasinletvelocity", p.ugInlet);
-  p.ugInitial = p.ugInlet;
-  platform->par->extract("casedata", "uginitial", p.ugInitial);
-  platform->par->extract("casedata", "gasinitialvelocity", p.ugInitial);
-  platform->par->extract("casedata", "initialplumeheight", p.initialPlumeHeight);
-  platform->par->extract("casedata", "initialplumethickness", p.initialPlumeThickness);
-  nekrsCheck(!(std::isfinite(p.initialPlumeHeight) && p.initialPlumeHeight >= 0.0
-               && std::isfinite(p.initialPlumeThickness) && p.initialPlumeThickness > 0.0
-               && std::isfinite(p.alphaInlet) && p.alphaInlet >= 0.0 && p.alphaInlet <= 1.0
-               && std::isfinite(p.ugInlet) && std::isfinite(p.ugInitial) && std::isfinite(p.rhoLiquid) && p.rhoLiquid > 0.0
+  nekrsCheck(!(std::isfinite(p.alphaInlet) && p.alphaInlet >= 0.0 && p.alphaInlet <= 1.0
+               && std::isfinite(p.ugInlet)
+               && std::isfinite(p.rhoLiquid) && p.rhoLiquid > 0.0
                && std::isfinite(p.rhoGas) && p.rhoGas > 0.0),
-             platform->comm.mpiComm(), EXIT_FAILURE,
-             "%s", "Plume initialization requires valid height/thickness, alphaInlet, "
-             "gasInitialVelocity and positive phase densities.\n");
+             platform->comm.mpiComm(), EXIT_FAILURE, "%s",
+             "Sharp-front inlet requires alphaInlet in [0,1], finite gasInletVelocity and positive densities.\n");
   platform->par->extract("casedata", "gravityx", p.gravity[0]);
   platform->par->extract("casedata", "gravityy", p.gravity[1]);
   platform->par->extract("casedata", "gravityz", p.gravity[2]);
@@ -158,15 +151,13 @@ void UDF_Setup()
   }
   bubbleColumn2::allocate();
   if (platform->options.getArgs("RESTART FILE NAME").empty()) {
-    const auto &p = bubbleColumn2::p;
-    bubbleColumn2::initializePlumeKernel(
-        nrs->meshV->Nlocal, nrs->fieldOffset,
-        p.alphaInlet, p.ugInitial, p.initialPlumeHeight, p.initialPlumeThickness,
-        nrs->meshV->o_z,
-        nrs->scalar->o_solution("alpha"), nrs->scalar->o_solution("ugx"),
-        nrs->scalar->o_solution("ugy"), nrs->scalar->o_solution("ugz"), nrs->fluid->o_U);
+    bubbleColumn2::initializeEmptyColumn();
   }
   bubbleColumn2::initializeHistory();
+  if (platform->comm.mpiRank() == 0)
+    printf("bubbleColumn2 startup: fresh domain alpha=UG=UM=p=0 (restart files take precedence); immediate uniform inlet alpha=%g UGz=%g UMz=%g; no plume or inlet ramp\n",
+           bubbleColumn2::p.alphaInlet, bubbleColumn2::p.ugInlet,
+           bubbleColumn2::p.alphaInlet*bubbleColumn2::p.ugInlet);
   nrs->userSource = &bubbleColumn2::addExplicitSources;
   if (platform->comm.mpiRank() == 0)
     printf("bubbleColumn2 UG: scalars-first order; SEM divergence alpha and SEM gradient material UG transport; scalar EXT1; UM divergence zero\n");

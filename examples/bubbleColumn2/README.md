@@ -140,26 +140,34 @@ source signs and padded strides.
 
 ## Initial and boundary conditions
 
-Fresh starts use the same plume alpha/UG fields and parameters as method1:
+Fresh starts fill the column with initially stationary liquid:
 
+```text
+alpha = 0
+UG = (0,0,0)
+UM = (0,0,0)
+p = 0
 ```
-f = 0.5*(1-tanh((z-initialPlumeHeight)/initialPlumeThickness))
-alpha = alphaInlet*f
-UG = (0,0,gasInitialVelocity*f)
-UL = 0
-UM = alpha*UG
-```
 
-The last line is deliberately the volume average, rather than method1's density
-average. The example uses alphaInlet=0.016667, gasInitialVelocity=0.3,
-height=0.05 and thickness=0.01. The obsolete uniformInitialCondition/alphaInitial
-path is removed. Restart files take precedence over fresh initialization.
-Only UG checkpoints are compatible; old QG fields cannot be read as velocity.
+There is no prefilled bottom plume, tanh profile, initial gas layer, or startup
+ramp. The inlet applies the prescribed values at its first native Dirichlet
+application: alpha=0.016667, UG=(0,0,0.3) m/s, and
+UM=(0,0,alphaInlet*gasInletVelocity)=(0,0,0.0050001) m/s.
+The inferred liquid inlet velocity is zero. Thus the gas front enters solely
+from the inlet; it is not planted inside the domain. The finite-resolution CG
+solution and existing diffusion/HPFRT/LD still determine its resolved thickness.
 
-At the inlet alpha=alphaInlet, UGz=gasInletVelocity and
-UMz=alphaInlet*gasInletVelocity. Both velocities are zero on walls. Shared
-inlet/wall rim nodes have wall precedence using the same nodal boundary mask as
-method1. The outlet keeps its existing pressure and zero-Neumann scalar types.
+Shared inlet/wall rim nodes retain zero UG/UM for no-slip wall consistency;
+alpha remains prescribed uniformly across the inlet. Outlet pressure and
+zero-Neumann scalar conditions are unchanged. Native boundary enforcement
+handles the inlet values during advancement; the fresh-start field before
+that enforcement is zero. The impulsive inlet still produces a pressure/flow
+startup transient; UM is solved normally and is not held at zero.
+
+Restart files take precedence. Start without `startFrom` to run this test.
+The old `initialPlumeHeight`, `initialPlumeThickness`, `gasInitialVelocity` and
+`ugInitial` controls have been removed. Only UG checkpoints are compatible;
+old QG checkpoint scalars cannot be interpreted as gas velocity.
 
 UG pressure remains lagged. `gasPressureGradientMethod=0/1` selects assembled
 strong / mass-normalized weak **volume** gradient; it is not a new-pressure or

@@ -62,13 +62,11 @@ rhoLiquid = 998.2
 rhoGas = 1.2
 muLiquid = 1.0e-3
 muGas = 1.8e-5
-# Fresh starts use an axial plume for alpha and UG; restart files take precedence.
-initialPlumeHeight = 0.05
-initialPlumeThickness = 0.01
+# Fresh start: alpha=0, UG=UM=0 and p=0 throughout the domain.
+# Inlet values apply immediately, with no spatial plume or temporal ramp.
+# Restart files, if requested, override the fresh-start initialization.
 alphaInlet = 0.016667
 gasInletVelocity = 0.3
-# Initial UG plume peak (m/s), multiplied by the axial tanh profile.
-gasInitialVelocity = 0.3
 gravityX = 0.0
 gravityY = 0.0
 gravityZ = -9.81

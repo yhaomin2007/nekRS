@@ -2,10 +2,10 @@ void udfDirichlet(bcData *bc)
 {
   if (isField("fluid velocity")) {
     if (bc->id == 1) {
-      // Volume-averaged inlet; initially stationary liquid.
+      // Step inlet from the first boundary application; stationary inlet liquid.
       bc->uxFluid = 0.0;
       bc->uyFluid = 0.0;
-      // Uniform inlet; shared inlet/wall rim nodes retain wall precedence.
+      // No time/spatial ramp; shared inlet/wall rim nodes retain wall precedence.
       bc->uzFluid = bc->usrwrk[bc->idxVol]
                     * p_ALPHA_INLET * p_UG_INLET;
     } else if (bc->id == 3) {
