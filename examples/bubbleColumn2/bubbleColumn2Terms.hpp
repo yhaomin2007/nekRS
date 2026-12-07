@@ -17,6 +17,7 @@ struct Parameters {
   dfloat muGas;
   dfloat alphaInlet;
   dfloat ugInlet;
+  dfloat ugInitial = 0.0;
   dfloat gravity[3];
   dfloat alphaFloor;
   dfloat alphaClippingEnabled;
@@ -708,7 +709,7 @@ inline void captureAlphaAdvectionDiagnostics()
   alphaAdvectionDiagnosticStep = nrs->tstep;
 }
 
-// Fresh start: no gas-filled plume or prescribed phase velocity in the domain.
+// Fresh start: no gas-filled plume; uniform configurable axial gas velocity.
 // Native Dirichlet handling imposes the inlet step during time advancement.
 inline void initializeEmptyColumn()
 {
@@ -716,6 +717,7 @@ inline void initializeEmptyColumn()
   for (const char *name : {"alpha", "ugx", "ugy", "ugz"}) {
     platform->linAlg->fill(N, 0.0, nrs->scalar->o_solution(name));
   }
+  platform->linAlg->fill(N, p.ugInitial, nrs->scalar->o_solution("ugz"));
   platform->linAlg->fill(3*nrs->fieldOffset, 0.0, nrs->fluid->o_U);
   platform->linAlg->fill(N, 0.0, nrs->fluid->o_P);
 }

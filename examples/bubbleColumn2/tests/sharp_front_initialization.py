@@ -26,6 +26,7 @@ struct Fluid {Mem o_U{velocity},o_P{pressure};} fluid;
 struct Nrs {int fieldOffset=O;Mesh* meshV=&mesh;Scalar* scalar=&::scalar;Fluid* fluid=&::fluid;} app;auto nrs=&app;
 struct LA {void fill(int n,double value,Mem m){std::fill(m.p,m.p+n,value);}} la;
 struct Platform {LA* linAlg=&la;} env;auto platform=&env;
+struct Parameters {double ugInitial=0;} p;
 #define p_ALPHA_INLET .016667
 #define p_UG_INLET .3
 struct bcData {const char* fieldName;int id,idxVol;double* usrwrk;double time;
@@ -35,8 +36,10 @@ struct bcData {const char* fieldName;int id,idxVol;double* usrwrk;double time;
 int main(){
  for(auto &s:scalars)std::fill(s,s+O,123);
  std::fill(velocity,velocity+3*O,456);std::fill(pressure,pressure+O,789);
- initializeEmptyColumn();
- for(auto &s:scalars){for(int n=0;n<N;++n)assert(s[n]==0);for(int n=N;n<O;++n)assert(s[n]==123);}
+ for(double speed:{0.,.3,-.2}){
+ p.ugInitial=speed;initializeEmptyColumn();
+ for(int c=0;c<4;++c){auto &s=scalars[c];for(int n=0;n<N;++n)assert(s[n]==(c==3?speed:0));for(int n=N;n<O;++n)assert(s[n]==123);}
+ }
  for(double v:velocity)assert(v==0);
  for(int n=0;n<N;++n)assert(pressure[n]==0);
  for(int n=N;n<O;++n)assert(pressure[n]==789);
@@ -62,7 +65,10 @@ block=u[start:u.index('  bubbleColumn2::initializeHistory()',start)]
 assert block.count('bubbleColumn2::initializeEmptyColumn();')==1
 assert u.count('initializeEmptyColumn();')==1
 for text in (h,u,(case/'bubbleColumn2.par').read_text()):
- for old in ('initializePlumeKernel','initialPlumeHeight','initialPlumeThickness','gasInitialVelocity','ugInitial'):
+ for old in ('initializePlumeKernel','initialPlumeHeight','initialPlumeThickness'):
   assert old not in text,old
+assert u.index('p.ugInitial = p.ugInlet')<u.index('"gasinitialvelocity", p.ugInitial')
+assert 'std::isfinite(p.ugInitial)' in u
+assert 'gasInitialVelocity = 0.3' in (case/'bubbleColumn2.par').read_text()
 assert '#include "bubbleColumn2Boundary.oudf"' in (case/'bubbleColumn2.oudf').read_text()
-print('Actual empty-column initializer and step inlet passed: no gas/velocity/pressure plume, zero liquid inlet velocity, no time ramp, wall-rim precedence, strides and restart guard.')
+print('Actual empty-column initializer and step inlet passed: zero alpha/UM/pressure, uniform configurable UGz, zero liquid inlet velocity, no time ramp, wall-rim precedence, strides and restart guard.')

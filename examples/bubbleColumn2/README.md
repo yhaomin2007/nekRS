@@ -140,11 +140,12 @@ source signs and padded strides.
 
 ## Initial and boundary conditions
 
-Fresh starts fill the column with initially stationary liquid:
+Fresh starts fill the column with initially stationary liquid and a configurable
+uniform gas-velocity field:
 
 ```text
 alpha = 0
-UG = (0,0,0)
+UG = (0,0,gasInitialVelocity)
 UM = (0,0,0)
 p = 0
 ```
@@ -161,12 +162,17 @@ Shared inlet/wall rim nodes retain zero UG/UM for no-slip wall consistency;
 alpha remains prescribed uniformly across the inlet. Outlet pressure and
 zero-Neumann scalar conditions are unchanged. Native boundary enforcement
 handles the inlet values during advancement; the fresh-start field before
-that enforcement is zero. The impulsive inlet still produces a pressure/flow
+that enforcement has zero alpha/UM/pressure and uniform initial UG. The impulsive inlet still produces a pressure/flow
 startup transient; UM is solved normally and is not held at zero.
 
 Restart files take precedence. Start without `startFrom` to run this test.
-The old `initialPlumeHeight`, `initialPlumeThickness`, `gasInitialVelocity` and
-`ugInitial` controls have been removed. Only UG checkpoints are compatible;
+Set `gasInitialVelocity` in CASEDATA (m/s) for the initial axial UG; horizontal
+UG remains zero. It defaults to `gasInletVelocity` if omitted. The supplied
+input sets both to 0.3 m/s; set `gasInitialVelocity=0` for the previous test.
+Alpha remains zero everywhere initially, so the reconstructed liquid velocity
+and UM are zero even when initial UG is nonzero. Native boundary handling
+subsequently imposes wall/inlet conditions; the initial setting does not freeze
+UG during advancement. The plume height/thickness controls remain removed. Only UG checkpoints are compatible;
 old QG checkpoint scalars cannot be interpreted as gas velocity.
 
 UG pressure remains lagged. `gasPressureGradientMethod=0/1` selects assembled

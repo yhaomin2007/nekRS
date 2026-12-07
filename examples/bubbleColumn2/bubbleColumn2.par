@@ -62,11 +62,14 @@ rhoLiquid = 998.2
 rhoGas = 1.2
 muLiquid = 1.0e-3
 muGas = 1.8e-5
-# Fresh start: alpha=0, UG=UM=0 and p=0 throughout the domain.
+# Fresh start: alpha=0, UM=0 and p=0; uniform UGz set below.
 # Inlet values apply immediately, with no spatial plume or temporal ramp.
 # Restart files, if requested, override the fresh-start initialization.
 alphaInlet = 0.016667
 gasInletVelocity = 0.3
+# Uniform initial UGz (m/s); if omitted, defaults to gasInletVelocity.
+# Use 0 for the previous initially stationary gas-velocity field.
+gasInitialVelocity = 0.3
 gravityX = 0.0
 gravityY = 0.0
 gravityZ = -9.81
