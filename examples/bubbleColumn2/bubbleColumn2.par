@@ -2,7 +2,7 @@ userSections = CASEDATA
 
 [GENERAL]
 polynomialOrder = 7
-# Native UM/scalar-cancellation advection still uses cubature; user alpha/UG transport uses GLL SEM.
+# Resolve degree-14 alpha*UG products before conservative differentiation.
 cubaturePolynomialOrder = 14
 # UG scalars require a new run or a converted UG restart.
 # startFrom = bubblecolumn0.f00036
@@ -62,20 +62,21 @@ rhoLiquid = 998.2
 rhoGas = 1.2
 muLiquid = 1.0e-3
 muGas = 1.8e-5
-# Fresh start: alpha=0, UM=0 and p=0; uniform UGz set below.
-# Alpha ramps smoothly at the inlet; no plume is initialized in the domain.
-# Restart files, if requested, override the fresh-start initialization.
+# Fresh starts use an axial plume for alpha and UG; restart files take precedence.
+initialPlumeHeight = 0.05
+initialPlumeThickness = 0.01
 alphaInlet = 0.016667
-# Seconds from simulation time zero to full inlet alpha; 0 selects a step.
-alphaInletRampTime = 0.05
 gasInletVelocity = 0.3
-# Uniform initial UGz (m/s); if omitted, defaults to gasInletVelocity.
-# Use 0 for the previous initially stationary gas-velocity field.
+# Initial UG plume peak (m/s), multiplied by the axial tanh profile.
 gasInitialVelocity = 0.3
 gravityX = 0.0
 gravityY = 0.0
 gravityZ = -9.81
-# No additional user alpha filter; native HPFRT and clipping remain.
+# Explicit filter of solved alpha each step, before clipping/properties/pressure.
+# Uses the user bubble-basis module; independent of native HPFRT regularization.
+# Strength 0 disables this filter. Modes: 1..N-1.
+alphaExplicitFilterModes = 1
+alphaExplicitFilterStrength = 0.05
 alphaFloor = 1e-6
 alphaClipEnabled = 1.0
 alphaMinimum = 0.0
@@ -109,10 +110,6 @@ gasPressureGradientFilterEnabled = 0
 gasPressureGradientFilterWeight = 0.2
 dragEnabled = 1.0
 bubbleDiameter = 3.0e-3
-# P-LD with Schiller-Naumann Cd; explicit momentum force, not alpha diffusion.
-# The liquid reaction is included through Method2's volume-mixture force.
-laminarDispersionEnabled = 1
-laminarDispersionCoefficient = 4.545
 # Set to 0.0 to omit kinematic drift-stress divergence from volume momentum.
 driftStressEnabled = 1.0
 virtualMassEnabled = 0
@@ -121,7 +118,7 @@ virtualMassCoefficient = 0.5
 gasVelocityLowAlphaCutoffEnabled = 0
 smoothGasVelocityMaskEnabled = 0.0
 # Scalar sources/convection use EXT1; native BDF order and fluid EXT are unchanged.
-# Alpha uses opSEM::strongDivergence(alpha*UG); UG uses assembled SEM UG.grad(UG).
+# Alpha uses cubature div(alpha*UG); UG uses cubature UG.grad(UG).
 # Gas drag is an implicit reaction with lagged liquid velocity; mixture drag stays explicit.
 # 0 disables only mixture drag; implicit UG drag and virtual mass are retained.
 mixtureDragEnabled = 1.0

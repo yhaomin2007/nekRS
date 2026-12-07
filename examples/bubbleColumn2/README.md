@@ -1,4 +1,4 @@
-# bubbleColumn2: method2 with native SEM gas transport
+# bubbleColumn2: method2 with method1 scalar transport
 
 The native velocity is the volume average
 `UM=(1-alpha)*UL+alpha*UG`, with `div(UM)=0`.
@@ -7,30 +7,14 @@ The checkpoint scalars are `ALPHA,UGX,UGY,UGZ`; `qg=alpha*UG` is derived.
 NekRS core and scalar / pressure / velocity solve ordering are unchanged.
 Method1 and other cases are unchanged by this update.
 
-## Native UM viscosity
-
-The supplied native dynamic viscosity is the volume-weighted closure
-`muBase=(1-alpha)*muLiquid+alpha*muGas`. The pressure density remains
-`rhoPressure=1/[(1-alpha)/rhoLiquid+alpha/rhoGas]`.
-NekRS solves with rhoPressure on the LHS and native implicit UM diffusion
-`div(muSolver*grad(UM))`, where `muSolver=R(z)*muBase` retains the existing
-outlet enhancement (1 below z=0.9, smoothly increasing to 20 at z=0.95).
-For locally constant coefficients, acceleration diffusion is
-`R(z)*muBase/rhoPressure * laplacian(UM)`.
-The optional phase-stress correction remains disabled; its baseline subtraction
-uses the same muBase for consistency if enabled later. This is an approximate
-UM viscosity closure, not an exact reduction of separate phase viscous forces.
-
 ## Alpha and gas velocity
 
-The restored baseline now uses native SEM operators for alpha/UG convection:
+The scalar transport follows method1 at the synchronization commit:
 
-- Alpha uses `opSEM::strongDivergence(alpha*UG)`, with native shared-node
-  assembly and normalization. This represents
+- Alpha uses direct cubature differentiation of the product `alpha*UG`,
+  projected to GLL and assembled with lumped-mass weights. This represents
   `d(alpha)/dt + div(alpha*UG) = numerical diffusion/regularization`.
-- UG uses `opSEM::strongGradVec(UG)` (assembled component gradients),
-  followed by pointwise contraction `UG.grad(UG)`. It is material convection,
-  not `div(UG tensor UG)`. No custom cubature transport kernels are registered.
+- UG uses cubature `UG.grad(UG)`, not `div(UG tensor UG)`.
 - The exact native mixture-advection contribution is canceled in each scalar
   RHS with matching mass assembly; native scalar velocity pointers still refer
   to UM. There is no temporary replacement of the fluid velocity.
@@ -45,143 +29,43 @@ The restored baseline now uses native SEM operators for alpha/UG convection:
   magnitude clipping remains independent. Physical stress uses
   `div(alpha*tau_g)/(max(alpha,alphaFloor)*rhoEff)`.
 
-The native strong operators return pointwise derivatives after shared-node
-assembly. The bare `opSEM::divergence` API returns a weak volume load instead;
-it cannot directly replace the pointwise alpha source without boundary and
-mass treatment. No extra mass assembly is applied after the strong operators.
+Conservative cubature transport is the fixed case implementation. Set
+`cubaturePolynomialOrder >= 2*polynomialOrder` (example: 14 for degree 7).
+The copied user interpolation-header helper supplies missing native `c_I`
+combinations without modifying installed NekRS files. Fixed mesh, four native
+scalars with `transportCoeff=1`, and no scalar subcycling are required.
 
-The user gas operators are evaluated at GLL nodes without cubature projection.
-Native UM/scalar advection cancellation still uses native cubature, with the
-restored P7 / cubature14 settings and interpolation compatibility helper.
-There is no longer a `cubaturePolynomialOrder >= 2*polynomialOrder` requirement
-for the user gas operators. Fixed mesh, four native scalars with
-`transportCoeff=1`, and no scalar subcycling are required.
-
-This changes spatial discretization only. Scalar EXT1, native BDF, implicit UG
-drag with lagged UL, UM drag excluded from EXT, pressure forcing, inlet profile,
-outlet enhancement retain the restored baseline treatment. The additional
-user alpha filter has been removed; native HPFRT and alpha clipping remain.
-The supplied input has `virtualMassEnabled = 0`. This change does not establish
-long-time stability; compare alpha volume balance and stripe onset in runs.
-
-There is no additional user alpha filter or filter-kernel registration.
-The supplied input retains diffusion 1e-5 and native HPFRT (one mode, scaling
-10) for alpha/UG. `postProcessAlpha` only applies the configured clipping and
-records its gas-volume change. Historical conservation CSV filter columns
-are retained as zeros for compatibility. The old standalone filter source
-files are unused by the active case.
-
-## Laminar dispersion (P-LD)
-
-The supplied input enables the same P-LD closure used by the current CG/DG
-cases, with Schiller–Naumann drag coefficient and Cdis=4.545:
-
-```ini
-laminarDispersionEnabled = 1
-laminarDispersionCoefficient = 4.545
-```
-
-Omitting the enabled key leaves LD off for older inputs. Set it to 0 for a
-baseline comparison; coefficient 0 also gives no force. No lift is added.
-With ur=UG-UL and beta=1-alpha, define the physical force per mixture volume
-
-\[
-\mathbf F_{LD,g}=-\frac34 C_{dis}\rho_l C_D|\mathbf u_r|^2
-\alpha\beta(1-1.166\alpha+0.5\alpha^2)\nabla\alpha,
-\qquad \mathbf F_{LD,l}=-\mathbf F_{LD,g}.
-\]
-
-The beta factor is included, matching the current production kernel in
-`bubbleColumn`, rather than its older README formula which omits beta.
-Reference: Fazeli et al., *Laminar dispersion force effects on two-fluid
-modelling and simulation of bubble column hydrodynamics*, DOI:
-https://doi.org/10.1016/j.ijmultiphaseflow.2025.105590.
-This is the P-LD/SN choice, not the MP-LD/Tomiyama Cdis=3.2 choice.
-
-UG receives the explicit acceleration
-
-\[
-\mathbf a_{LD,g}=\frac{\mathbf F_{LD,g}}
- {\alpha[\rho_g+c(step)]},\qquad
-c(step)=virtualMassEnabled\,ramp(step)\,C_{VM}\rho_l.
-\]
-
-The alpha factor cancels analytically. There is no extra division by
-alphaFloor or low-alpha cutoff; the limiting gas acceleration is finite at
-alpha=0. Cd*|ur|^2 is evaluated without dividing by slip, so zero slip gives
-exactly zero LD. The same assembled `opSEM::strongGrad(alpha)` supplies all
-three components. Alpha is bounded to [0,1] inside the coefficient; the gradient
-comes from the transported alpha field, as in the other cases.
-
-Method2's native UM is a **volume average**, so its paired LD acceleration is
-
-\[
-\mathbf a_{LD,m}=\left(\frac1{\rho_g}-\frac1{\rho_l}\right)\mathbf F_{LD,g}.
-\]
-
-It vanishes for equal phase densities and at alpha=0/1. It does not vanish for
-unequal densities merely because physical phase forces are equal/opposite.
-The UM load uses the physical gas density, not the VM effective gas inertia;
-NekRS supplies its usual rhoPressure multiplier when assembling the velocity
-RHS. LD is added to the interphase acceleration buffer, not the drag-only
-buffer, and is not modified by the mixture-drag switch/ramp/history freezing.
-
-The gas source uses the existing scalar EXT1; UM LD follows native source EXT.
-The source fields are evaluated before scalar advancement, consistently with
-the current one-pass method. This is a momentum force, not an additional
-alpha diffusion/filter, and changes no convection or pressure algorithm.
-VM remains off in the supplied input. Explicit LD can impose a timestep
-restriction; full target runs and stripe/stability improvement remain unverified.
-
-`python3 tests/laminar_dispersion.py` checks the actual LD and UM force kernels
-against phase-force balances, including the beta factor, both SN Reynolds
-branches, zero slip, pure/dilute alpha, VM normalization, density ratios,
-source signs and padded strides.
+`alphaExplicitFilterModes` / `alphaExplicitFilterStrength` configure the same
+standalone bubble-basis filter as method1. After each scalar advancement the
+sequence is filter alpha, mass assembly, reapply scalar Dirichlet values, then
+optional clipping. Strength 0 disables this filter; HPFRT remains independent.
+The example uses one mode at strength 0.05, diffusion 1e-5, and HPFRT one mode
+at scaling 10 for alpha/UG, matching method1. Filtering is not a positivity
+limiter and need not preserve gas volume on curved elements. Conservation CSV
+accounts for filter and clipping volume changes separately.
 
 ## Initial and boundary conditions
 
-Fresh starts fill the column with initially stationary liquid and a configurable
-uniform gas-velocity field:
+Fresh starts use the same plume alpha/UG fields and parameters as method1:
 
-```text
-alpha = 0
-UG = (0,0,gasInitialVelocity)
-UM = (0,0,0)
-p = 0
+```
+f = 0.5*(1-tanh((z-initialPlumeHeight)/initialPlumeThickness))
+alpha = alphaInlet*f
+UG = (0,0,gasInitialVelocity*f)
+UL = 0
+UM = alpha*UG
 ```
 
-There is no prefilled bottom plume, tanh profile or initial gas layer.
-Inlet alpha increases smoothly from zero to `alphaInlet` using
+The last line is deliberately the volume average, rather than method1's density
+average. The example uses alphaInlet=0.016667, gasInitialVelocity=0.3,
+height=0.05 and thickness=0.01. The obsolete uniformInitialCondition/alphaInitial
+path is removed. Restart files take precedence over fresh initialization.
+Only UG checkpoints are compatible; old QG fields cannot be read as velocity.
 
-\[
-\alpha_{in}(t)=\alpha_{in,final}\,s^2(3-2s),\qquad
-s=\mathrm{clamp}(t/T,0,1),\quad T=\texttt{alphaInletRampTime}.
-\]
-
-The supplied `alphaInletRampTime=0.05` seconds gives zero slope at both ramp
-endpoints. Set it to zero for an instantaneous step. Time is the simulation's
-absolute time, so restarting beyond T does not replay the ramp.
-Inlet UG remains (0,0,gasInletVelocity), while inlet UMz uses
-`alphaIn(t)*gasInletVelocity` to keep reconstructed inlet liquid velocity zero.
-The full inlet targets remain alpha=0.016667 and UGz=0.3 m/s.
-The smooth front enters from the boundary rather than being planted in the
-domain; its resolved thickness also depends on transport/diffusion/LD.
-
-Shared inlet/wall rim nodes retain zero UG/UM for no-slip consistency; inlet
-alpha has the same time ramp everywhere, including the rim. Outlet conditions
-are unchanged. The initial domain has zero alpha/UM/pressure and uniform
-configurable UG. UM is solved normally and is not held at zero. The inlet-flux
-diagnostic uses the same ramp when reporting the prescribed gas flow.
-
-Restart files take precedence. Start without `startFrom` to run this test.
-Set `gasInitialVelocity` in CASEDATA (m/s) for the initial axial UG; horizontal
-UG remains zero. It defaults to `gasInletVelocity` if omitted. The supplied
-input sets both to 0.3 m/s; set `gasInitialVelocity=0` for the previous test.
-Alpha remains zero everywhere initially, so the reconstructed liquid velocity
-and UM are zero even when initial UG is nonzero. Native boundary handling
-subsequently imposes wall/inlet conditions; the initial setting does not freeze
-UG during advancement. The plume height/thickness controls remain removed. Only UG checkpoints are compatible;
-old QG checkpoint scalars cannot be interpreted as gas velocity.
+At the inlet alpha=alphaInlet, UGz=gasInletVelocity and
+UMz=alphaInlet*gasInletVelocity. Both velocities are zero on walls. Shared
+inlet/wall rim nodes have wall precedence using the same nodal boundary mask as
+method1. The outlet keeps its existing pressure and zero-Neumann scalar types.
 
 UG pressure remains lagged. `gasPressureGradientMethod=0/1` selects assembled
 strong / mass-normalized weak **volume** gradient; it is not a new-pressure or
@@ -222,8 +106,8 @@ The implicit gas derivative order is controlled by native `timeStepper`.
 `virtualMassStartStep=S` leaves VM off through S;
 `virtualMassRampStep=R>0` gives `min(1,(step-S)/R)` afterward, and R=0 activates
 immediately. History is collected during the delay when VM is enabled.
-The supplied input disables VM; coefficient 0.5 and zero delay/ramp
-remain configured for optional VM-on tests. UM remains explicit with native fluid EXT, while scalar explicit
+The default is VM on, coefficient 0.5, no delay/ramp, matching method1's
+activation. UM remains explicit with native fluid EXT, while scalar explicit
 parts use EXT1. Physical coefficients are paired; the coupled equations are
 not solved implicitly together. Pressure mobility remains
 `(1-alpha)/rhoLiquid + alpha/rhoGas`. Stability at larger dt is not established.
@@ -235,14 +119,3 @@ transport and high-degree quadrature, shared-node cancellation, initialization,
 inlet rim agreement, dilute UG, implicit gas drag, explicit mixture drag/ramp,
 VM histories/coefficient pairing, alpha postprocessing and interpolation fallback.
 Full NekRS MPI/GPU build and flow stability require a run on the target system.
-
-### SEM transport check
-
-`OCCA_DIR=/path/to/occa python3 tests/sem_transport.py` executes the actual
-native GLL gradient/divergence kernels and the actual pointwise UG contraction
-with OCCA Serial. It checks polynomial derivatives, nonzero compression,
-material versus conservative UG convection, mass normalization, padding and
-source wiring. `conservative_alpha.py` checks source signs and exact native
-advection cancellation. The retained custom-cubature source file and its old
-kernel tests are historical comparisons; that source is not registered or
-called by this case. Full target MPI/GPU time integration remains untested.

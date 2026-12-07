@@ -87,6 +87,34 @@
 }
 
 
+// Original smooth bottom plume; initially stationary liquid, qg=alpha*ug.
+@kernel void initializePlume(const dlong N,
+                            const dlong offset,
+                            const dfloat alphaInlet,
+                            const dfloat gasInletVelocity,
+                            const dfloat plumeHeight,
+                            const dfloat plumeThickness,
+                            @ restrict const dfloat *z,
+                            @ restrict dfloat *alpha,
+                            @ restrict dfloat *ugx,
+                            @ restrict dfloat *ugy,
+                            @ restrict dfloat *ugz,
+                            @ restrict dfloat *uv)
+{
+  for (dlong n = 0; n < N; ++n; @tile(p_blockSize, @outer, @inner)) {
+    const dfloat profile = 0.5 * (1.0 - tanh((z[n] - plumeHeight) / plumeThickness));
+    const dfloat a = alphaInlet * profile;
+    const dfloat ugVertical = gasInletVelocity * profile;
+    alpha[n] = a;
+    ugx[n] = 0.0;
+    ugy[n] = 0.0;
+    ugz[n] = ugVertical;
+    uv[n + 0 * offset] = 0.0;
+    uv[n + 1 * offset] = 0.0;
+    uv[n + 2 * offset] = a * ugVertical;
+  }
+}
+
 @kernel void buildLiquidVelocity(const dlong N,
                                  const dlong offset,
                                  const dfloat alphaFloor,
@@ -207,8 +235,9 @@
     const dfloat rhoM = beta * rhoLiquid + a * rhoGas;
     const dfloat pressureMobility = beta / rhoLiquid + a / rhoGas;
     const dfloat rhoPressure = 1.0 / pressureMobility;
-    // Volume-weighted dynamic viscosity supplied directly to native UM diffusion.
-    const dfloat muEffective = beta * muLiquid + a * muGas;
+    const dfloat nuEffective = beta * muLiquid / rhoLiquid
+                               + a * muGas / rhoGas;
+    const dfloat muEffective = rhoPressure * nuEffective;
 
     const dfloat dx = ug[n + 0 * offset] - uv[n + 0 * offset];
     const dfloat dy = ug[n + 1 * offset] - uv[n + 1 * offset];
@@ -401,7 +430,7 @@
   for (dlong n = 0; n < N; ++n; @tile(p_blockSize, @outer, @inner)) {
     const dfloat a = alpha[n] < 0 ? 0 : (alpha[n] > 1 ? 1 : alpha[n]);
     const dfloat beta = 1 - a;
-    const dfloat baseMu = beta * muLiquid + a * muGas;
+    const dfloat baseMu = rhoPressure[n] * (beta * muLiquid / rhoLiquid + a * muGas / rhoGas);
     const dfloat divUl = gradUl[n] + gradUl[n + 4 * offset] + gradUl[n + 8 * offset];
     const dfloat divUg = gradUg[n] + gradUg[n + 4 * offset] + gradUg[n + 8 * offset];
     const dfloat divUv = gradUv[n] + gradUv[n + 4 * offset] + gradUv[n + 8 * offset];
@@ -470,57 +499,5 @@
   for (dlong n = 0; n < N; ++n; @tile(p_blockSize, @outer, @inner)) {
     const dfloat aSafe = alpha[n] > alphaFloor ? alpha[n] : alphaFloor;
     source[n] += divStress[n] / (aSafe * rhoEff);
-  }
-}
-
-// Derivatives come from opSEM::strongGradVec; this kernel only contracts UG.grad(UG).
-@kernel void gasMaterialConvection(const dlong Nlocal,
-                                  const dlong offset,
-                                  @ restrict const dfloat *ug,
-                                  @ restrict const dfloat *gradUg,
-                                  @ restrict dfloat *transport)
-{
-  for (dlong n = 0; n < Nlocal; ++n; @tile(p_blockSize, @outer, @inner)) {
-    for (int c = 0; c < 3; ++c) {
-      transport[n + (c + 1) * offset] =
-          ug[n] * gradUg[n + (3*c) * offset]
-        + ug[n + offset] * gradUg[n + (3*c + 1) * offset]
-        + ug[n + 2*offset] * gradUg[n + (3*c + 2) * offset];
-    }
-  }
-}
-
-// P-LD, matching the current CG/DG model (including the beta factor).
-// F_g = -(3/4)*Cdis*rhoL*Cd*|UG-UL|^2*alpha*beta*h(alpha)*grad(alpha).
-// Gas load: F_g/[alpha*(rhoG+cvm*rhoL)], with alpha canceled analytically.
-// Volume-mixture load: F_g/rhoG - F_g/rhoL. The liquid reaction is -F_g.
-@kernel void addLaminarDispersion(const dlong N, const dlong offset,
-    const dfloat rhoL, const dfloat rhoG, const dfloat muL,
-    const dfloat diameter, const dfloat cvm, const dfloat cdis,
-    @ restrict const dfloat *alpha,
-    @ restrict const dfloat *ug, @ restrict const dfloat *ul,
-    @ restrict const dfloat *gradAlpha,
-    @ restrict dfloat *gasSource,
-    @ restrict dfloat *mixtureInterphaseAcceleration)
-{
-  for (dlong n = 0; n < N; ++n; @tile(p_blockSize, @outer, @inner)) {
-    const dfloat a = alpha[n] < 0.0 ? 0.0 : (alpha[n] > 1.0 ? 1.0 : alpha[n]);
-    const dfloat ux = ug[n] - ul[n];
-    const dfloat uy = ug[n + offset] - ul[n + offset];
-    const dfloat uz = ug[n + 2*offset] - ul[n + 2*offset];
-    const dfloat speed = sqrt(ux*ux + uy*uy + uz*uz);
-    const dfloat re = rhoL*diameter*speed/muL;
-    const dfloat cdRe = re < 1000.0 ? 24.0*(1.0 + 0.15*pow(re, 0.687)) : 0.44*re;
-    // Cd*speed^2 evaluated without dividing by speed/Re: exactly zero at rest.
-    const dfloat cdSpeed2 = cdRe*muL*speed/(rhoL*diameter);
-    const dfloat coefficient = 0.75*cdis*rhoL*(1.0-a)
-        *(1.0 - 1.166*a + 0.5*a*a)*cdSpeed2;
-    const dfloat gasScale = -coefficient/(rhoG + cvm*rhoL);
-    const dfloat mixtureScale = -a*coefficient*(1.0/rhoG - 1.0/rhoL);
-    for (int c = 0; c < 3; ++c) {
-      const dlong id = n + c*offset;
-      gasSource[id] += gasScale*gradAlpha[id];
-      mixtureInterphaseAcceleration[id] += mixtureScale*gradAlpha[id];
-    }
   }
 }

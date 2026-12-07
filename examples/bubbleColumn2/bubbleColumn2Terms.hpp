@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "opSEM.hpp"
+#include "explicitFilter.hpp"
 
 namespace bubbleColumn2
 {
@@ -16,12 +17,15 @@ struct Parameters {
   dfloat muLiquid;
   dfloat muGas;
   dfloat alphaInlet;
-  dfloat alphaInletRampTime = 0.05;
   dfloat ugInlet;
   dfloat ugInitial = 0.0;
+  dfloat initialPlumeHeight = 0.05;
+  dfloat initialPlumeThickness = 0.01;
   dfloat gravity[3];
   dfloat alphaFloor;
   dfloat alphaClippingEnabled;
+  int alphaExplicitFilterModes = 1;
+  dfloat alphaExplicitFilterStrength = 0.0;
   dfloat alphaMinimum;
   dfloat alphaMaximum;
   dfloat subtractAlphaDiffusion;
@@ -51,8 +55,6 @@ struct Parameters {
   dfloat dragSlipLimitEnabled = 0.0;
   dfloat dragSlipMaximum = 1.0;
   dfloat bubbleDiameter;
-  int laminarDispersionEnabled = 0;
-  dfloat laminarDispersionCoefficient = 4.545;
   dfloat driftStressEnabled;
   dfloat mixtureViscousCorrectionEnabled = 0.0;
   dfloat virtualMassEnabled;
@@ -66,8 +68,12 @@ struct Parameters {
 };
 
 static Parameters p;
+static deviceMemory<dfloat> o_gasTransportFields;
+static deviceMemory<dfloat> o_gasCubatureFields;
+static deviceMemory<dfloat> o_gasCubatureProducts;
 static deviceMemory<dfloat> o_gasTransport;
-static occa::kernel gasMaterialConvectionKernel;
+static occa::kernel gasInterpolateKernel, gasCubatureProductsKernel;
+static occa::kernel gasProjectKernel, alphaConservativeCubatureKernel;
 static deviceMemory<dfloat> o_gasAdvector;
 static deviceMemory<dfloat> o_scalarCoeffEXT;
 
@@ -87,8 +93,6 @@ static deviceMemory<dfloat> o_gradUl;
 static deviceMemory<dfloat> o_virtualMassRelativeAcceleration, o_liquidAcceleration;
 static deviceMemory<dfloat> o_qg;
 static deviceMemory<dfloat> o_gradUg;
-static deviceMemory<dfloat> o_gradAlphaLD;
-static occa::kernel addLaminarDispersionKernel;
 static deviceMemory<dfloat> o_gradP;
 static deviceMemory<dfloat> o_gradPStrong, o_gradPWeak;
 static deviceMemory<dfloat> o_gasPressureInletMask, o_inletVelocityWeight;
@@ -141,7 +145,6 @@ static dfloat validationPreviousGasBoundaryFlux = 0.0;
 static dfloat validationPreviousMassBoundaryFlux = 0.0;
 static dfloat cumulativeGasBoundaryIntegral = 0.0;
 static dfloat cumulativeMassBoundaryIntegral = 0.0;
-// Retain zero-valued filter columns for conservation CSV compatibility.
 static dfloat alphaFilterDeltaVolume = 0.0;
 static dfloat cumulativeAlphaFilterDeltaVolume = 0.0;
 static dfloat alphaClipDeltaVolume = 0.0;
@@ -156,7 +159,7 @@ static occa::kernel reconstructGasVelocityKernel;
 static occa::kernel postProcessGasVelocityKernel;
 static occa::kernel clipAlphaKernel;
 static occa::kernel clipVectorMagnitudeKernel;
-static occa::kernel buildGasFluxKernel, addGasStressKernel;
+static occa::kernel initializePlumeKernel, buildGasFluxKernel, addGasStressKernel;
 static occa::kernel buildLiquidVelocityKernel;
 static occa::kernel updateVirtualMassHistoryKernel;
 static occa::kernel buildEquationTermsKernel;
@@ -167,6 +170,23 @@ static occa::kernel buildOutletRampFactorKernel;
 
 inline void registerKernels(deviceKernelProperties &kernelInfo)
 {
+  userExplicitFilter::registerKernels(kernelInfo);
+  {
+    auto cubInfo = kernelInfo;
+    int cubN = 0;
+    platform->options.getArgs("CUBATURE POLYNOMIAL DEGREE", cubN);
+    cubInfo.define("p_cubNq") = cubN + 1;
+    cubInfo.define("p_cubNp") = (cubN + 1) * (cubN + 1) * (cubN + 1);
+    const std::string req = "bubbleColumn2::transport";
+    if (platform->options.compareArgs("REGISTER ONLY", "TRUE")) {
+      platform->kernelRequests.add(req, "bubbleColumn2Transport.okl", cubInfo);
+    } else {
+      gasInterpolateKernel = platform->kernelRequests.load(req, "gasInterpolate");
+      gasCubatureProductsKernel = platform->kernelRequests.load(req, "gasCubatureProducts");
+      gasProjectKernel = platform->kernelRequests.load(req, "gasProject");
+      alphaConservativeCubatureKernel = platform->kernelRequests.load(req, "alphaConservativeCubature");
+    }
+  }
 
   const std::string request = "bubbleColumn2::equations";
   // This is standalone OKL source.  The .okl suffix is required so OCCA
@@ -175,8 +195,6 @@ inline void registerKernels(deviceKernelProperties &kernelInfo)
   if (platform->options.compareArgs("REGISTER ONLY", "TRUE")) {
     platform->kernelRequests.add(request, fileName, kernelInfo);
   } else {
-    addLaminarDispersionKernel = platform->kernelRequests.load(request, "addLaminarDispersion");
-    gasMaterialConvectionKernel = platform->kernelRequests.load(request, "gasMaterialConvection");
     vectorMagnitudeKernel = platform->kernelRequests.load(request, "vectorMagnitude");
     buildMixtureStressCorrectionKernel = platform->kernelRequests.load(request, "buildMixtureStressCorrection");
     addMixtureStressCorrectionKernel = platform->kernelRequests.load(request, "addMixtureStressCorrection");
@@ -189,6 +207,7 @@ inline void registerKernels(deviceKernelProperties &kernelInfo)
         platform->kernelRequests.load(request, "clipVectorMagnitude");
     buildGasFluxKernel = platform->kernelRequests.load(request, "buildGasFlux");
     addGasStressKernel = platform->kernelRequests.load(request, "addGasStress");
+    initializePlumeKernel = platform->kernelRequests.load(request, "initializePlume");
     buildLiquidVelocityKernel = platform->kernelRequests.load(request, "buildLiquidVelocity");
     updateVirtualMassHistoryKernel =
         platform->kernelRequests.load(request, "updateVirtualMassHistory");
@@ -206,6 +225,10 @@ inline void registerKernels(deviceKernelProperties &kernelInfo)
 inline void allocate()
 {
   const dlong offset = nrs->fieldOffset;
+  nekrsCheck(nrs->meshV->cubNq < 2 * nrs->meshV->N + 1
+                 || !platform->options.compareArgs("ADVECTION TYPE", "CUBATURE"),
+             platform->comm.mpiComm(), EXIT_FAILURE,
+             "%s", "Conservative gas transport requires cubaturePolynomialOrder >= 2*polynomialOrder and cubature advection.\n");
   nekrsCheck(platform->options.compareArgs("MOVING MESH", "TRUE"),
              platform->comm.mpiComm(), EXIT_FAILURE,
              "%s", "Gas transport requires a fixed mesh.\n");
@@ -217,18 +240,16 @@ inline void allocate()
                  || p.gasPressureGradientFilterWeight <= 0 || p.gasPressureGradientFilterWeight > 1,
              platform->comm.mpiComm(), EXIT_FAILURE,
              "%s", "Gas pressure gradient filter weight must be in (0,1].\n");
-  nekrsCheck((p.laminarDispersionEnabled != 0 && p.laminarDispersionEnabled != 1)
-                 || !std::isfinite(p.laminarDispersionCoefficient)
-                 || p.laminarDispersionCoefficient < 0.0,
-             platform->comm.mpiComm(), EXIT_FAILURE, "%s",
-             "Laminar dispersion requires enabled=0/1 and a finite nonnegative coefficient.\n");
-  if (p.laminarDispersionEnabled) {
-    nekrsCheck(!std::isfinite(p.muLiquid) || p.muLiquid <= 0.0
-                   || !std::isfinite(p.bubbleDiameter) || p.bubbleDiameter <= 0.0,
-               platform->comm.mpiComm(), EXIT_FAILURE, "%s",
-               "Laminar dispersion requires positive liquid viscosity and bubble diameter.\n");
-  }
+  nekrsCheck(p.alphaExplicitFilterModes < 1 || p.alphaExplicitFilterModes > nrs->meshV->N - 1
+                 || !std::isfinite(p.alphaExplicitFilterStrength)
+                 || p.alphaExplicitFilterStrength < 0 || p.alphaExplicitFilterStrength > 1,
+             platform->comm.mpiComm(), EXIT_FAILURE,
+             "%s", "Alpha explicit filter requires modes in [1,N-1] and strength in [0,1].\n");
+  const dlong cubOffset = nrs->meshV->Nelements * nrs->meshV->cubNp;
+  o_gasTransportFields.resize(4 * offset);
   o_gasTransport.resize(4 * offset);
+  o_gasCubatureFields.resize(4 * cubOffset);
+  o_gasCubatureProducts.resize(4 * cubOffset);
   o_gasAdvector.resize(3 * offset);
 
   nekrsCheck(p.gasMomentumCutoff < 0.0
@@ -295,7 +316,6 @@ inline void allocate()
   o_liquidAcceleration.resize(3 * offset);
   o_qg.resize(3 * offset);
   o_gradUg.resize(9 * offset);
-  if (p.laminarDispersionEnabled) o_gradAlphaLD.resize(3 * offset);
   o_gradP.resize(3 * offset);
   {
     auto mesh = nrs->meshV;
@@ -441,20 +461,31 @@ inline dfloat virtualMassRampFactor(int step)
       (static_cast<dfloat>(step) - p.virtualMassStartStep) / p.virtualMassRampStep);
 }
 
-// Positive pointwise transport operators, assembled by native SEM operators.
-inline void evaluateGasSEMTransport(bool conservativeAlpha = false)
+inline void evaluateGasCubatureTransport(bool conservativeAlpha = false)
 {
   auto mesh = nrs->meshV;
   const dlong offset = nrs->fieldOffset;
-  if (conservativeAlpha) {
-    // qg is reconstructed as alpha*UG at the same time level as the sources.
-    auto divergence = o_gasTransport.slice(0, offset);
-    opSEM::strongDivergence(mesh, offset, o_qg, divergence);
-  } else {
-    // evaluatePointwiseTerms already computed assembled strongGradVec(UG).
-    // Only the pointwise contraction is user code; all derivatives are native.
-    gasMaterialConvectionKernel(mesh->Nlocal, offset, o_ug, o_gradUg, o_gasTransport);
+  const dlong cubOffset = mesh->Nelements * mesh->cubNp;
+  o_gasTransportFields.copyFrom(nrs->scalar->o_solution("alpha"), mesh->Nlocal);
+  for (int i = 0; i < 3; ++i) {
+    o_gasTransportFields.copyFrom(o_gasAdvector, mesh->Nlocal, (i + 1) * offset, i * offset);
   }
+  gasInterpolateKernel(mesh->Nelements, offset, cubOffset,
+                       mesh->o_cubInterpT, o_gasTransportFields, o_gasCubatureFields);
+  if (conservativeAlpha) {
+    alphaConservativeCubatureKernel(mesh->Nelements, cubOffset, mesh->o_cubD,
+        mesh->o_cubvgeo, o_gasCubatureFields, o_gasCubatureProducts);
+  } else {
+    gasCubatureProductsKernel(mesh->Nelements, cubOffset, mesh->o_cubD,
+        mesh->o_cubvgeo, o_gasCubatureFields, o_gasCubatureProducts);
+  }
+  gasProjectKernel(mesh->Nelements, offset, cubOffset, mesh->o_cubInterpT,
+                   mesh->o_vgeo, o_gasCubatureProducts, o_gasTransport);
+  // Mass-weighted CG assembly of normalized nodal loads.
+  platform->linAlg->axmyMany(mesh->Nlocal, 4, offset, 0, 1.0, mesh->o_LMM, o_gasTransport);
+  oogs::startFinish(o_gasTransport, 4, offset, ogsDfloat, ogsAdd, mesh->oogs);
+  platform->linAlg->axmyMany(mesh->Nlocal, 4, offset, 0, 1.0, mesh->o_invLMM, o_gasTransport);
+  // Component zero is full div(alpha*UG) in conservative mode, compression otherwise.
 }
 
 inline void prepareGasAdvection()
@@ -584,19 +615,7 @@ inline void evaluatePointwiseTerms()
                            o_mixtureInterphaseAcceleration,
                            o_mixtureDragSource);
 
-  if (p.laminarDispersionEnabled) {
-    opSEM::strongGrad(mesh, offset, alpha, o_gradAlphaLD);
-    // Same ramped gas inertia as drag/VM. UM receives the physical volume-average
-    // interphase contribution; LD is deliberately not put in the drag-only buffer.
-    addLaminarDispersionKernel(mesh->Nlocal, offset,
-        p.rhoLiquid, p.rhoGas, p.muLiquid, p.bubbleDiameter,
-        p.virtualMassEnabled * virtualMassRampFactor(nrs->tstep)
-            * p.virtualMassCoefficient,
-        p.laminarDispersionCoefficient, alpha, o_ug, o_ul, o_gradAlphaLD,
-        o_ugSource, o_mixtureInterphaseAcceleration);
-  }
-
-  evaluateGasSEMTransport(true);
+  evaluateGasCubatureTransport(true);
   platform->linAlg->axpby(mesh->Nlocal, -1.0, o_gasTransport, 0.0, o_alphaSource);
 
   // Smoothly increase the implicit mixture viscosity and all implicit scalar
@@ -710,19 +729,6 @@ inline void captureAlphaAdvectionDiagnostics()
   alphaAdvectionDiagnosticStep = nrs->tstep;
 }
 
-// Fresh start: no gas-filled plume; uniform configurable axial gas velocity.
-// Native Dirichlet handling imposes the inlet step during time advancement.
-inline void initializeEmptyColumn()
-{
-  const dlong N = nrs->meshV->Nlocal;
-  for (const char *name : {"alpha", "ugx", "ugy", "ugz"}) {
-    platform->linAlg->fill(N, 0.0, nrs->scalar->o_solution(name));
-  }
-  platform->linAlg->fill(N, p.ugInitial, nrs->scalar->o_solution("ugz"));
-  platform->linAlg->fill(3*nrs->fieldOffset, 0.0, nrs->fluid->o_U);
-  platform->linAlg->fill(N, 0.0, nrs->fluid->o_P);
-}
-
 inline void initializeHistory()
 {
   nrs->scalar->o_U = nrs->fluid->o_U;
@@ -814,16 +820,28 @@ inline void assembleNodalField(deviceMemory<dfloat>& o_divergence)
   platform->linAlg->axmy(Nlocal, 1.0, mesh->o_invLMM, o_divergence);
 }
 
-inline void postProcessAlpha(double, int)
+inline void postProcessAlpha(double time, int)
 {
   const dlong Nlocal = nrs->meshV->Nlocal;
   const MPI_Comm comm = platform->comm.mpiComm();
   auto alpha = nrs->scalar->o_solution("alpha");
   alphaFilterDeltaVolume = 0.0;
   alphaClipDeltaVolume = 0.0;
-  if (p.alphaClippingEnabled == 0.0) return;
+  if (p.alphaExplicitFilterStrength == 0.0 && p.alphaClippingEnabled == 0.0) return;
   dfloat volumeBefore = platform->linAlg->innerProd(
       Nlocal, nrs->meshV->o_LMM, alpha, comm);
+  if (p.alphaExplicitFilterStrength > 0.0) {
+    userExplicitFilter::explicitFilterApply("alpha", nrs->meshV,
+        p.alphaExplicitFilterModes, p.alphaExplicitFilterStrength, alpha);
+    assembleNodalField(alpha);
+    // Reimpose prescribed scalar boundary values after direct field filtering.
+    nrs->scalar->applyDirichlet(time);
+    const dfloat volumeAfter = platform->linAlg->innerProd(
+        Nlocal, nrs->meshV->o_LMM, alpha, comm);
+    alphaFilterDeltaVolume = volumeAfter - volumeBefore;
+    cumulativeAlphaFilterDeltaVolume += alphaFilterDeltaVolume;
+    volumeBefore = volumeAfter;
+  }
   if (p.alphaClippingEnabled != 0.0) {
     clipAlphaKernel(Nlocal, p.alphaMinimum, p.alphaMaximum, alpha);
     const dfloat volumeAfter = platform->linAlg->innerProd(
@@ -1059,7 +1077,7 @@ inline void addExplicitSources(double)
   nrs->scalar->o_explicitTerms("alpha").copyFrom(o_alphaSource, Nlocal);
   // Gas momentum remains material-velocity form: subtract UG.grad(UG),
   // not div(UG tensor UG). Alpha has already received -div(alpha*UG).
-  evaluateGasSEMTransport(false);
+  evaluateGasCubatureTransport(false);
   const char *names[4] = {"alpha", "ugx", "ugy", "ugz"};
   for (int i = 0; i < 3; ++i) {
     auto source = o_ugSource.slice(i * offset, offset);
@@ -1590,13 +1608,8 @@ inline void printStabilityMonitors(double time, int tstep)
       inletArea > 0.0 ? inletAlphaIntegral / inletArea : 0.0;
   const dfloat inletQgFlux = nrs->meshV->surfaceAreaNormalMultiplyVectorIntegrate(
       offset, o_inletBoundaryID, o_qg);
-  dfloat inletFraction = 1.0;
-  if (p.alphaInletRampTime > 0.0) {
-    const dfloat s = std::max<dfloat>(0.0, std::min<dfloat>(1.0, time/p.alphaInletRampTime));
-    inletFraction = s*s*(3.0-2.0*s);
-  }
   const dfloat prescribedQgFluxMagnitude =
-      p.alphaInlet * inletFraction * std::abs(p.ugInlet) * inletArea;
+      p.alphaInlet * std::abs(p.ugInlet) * inletArea;
 
   if (platform->comm.mpiRank() == 0) {
     printf("bubbleColumn2 stability step=%d time=%.8e max|divTarget|=%.8e "

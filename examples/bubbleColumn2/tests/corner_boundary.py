@@ -9,16 +9,15 @@ pre='''#include <cmath>
 #include <cassert>
 using dfloat=double;
 #define p_ALPHA_INLET .016667
-#define p_ALPHA_INLET_RAMP_TIME .05
 #define p_RHO_LIQUID 998.2
 #define p_RHO_GAS 1.2
 #define p_UG_INLET .3
 struct bcData { const char *fieldName; int id,idxVol; double *usrwrk;
- double time,uxFluid,uyFluid,uzFluid,nx,ny,nz,pFluid,sScalar; };
+ double uxFluid,uyFluid,uzFluid,nx,ny,nz,pFluid,sScalar; };
 #define isField(name) (!strcmp(bc->fieldName,name))
 '''
 main='''int main() {
- double mask[2]={0,1}; bcData b{}; b.time=1.;b.usrwrk=mask;
+ double mask[2]={0,1}; bcData b{}; b.usrwrk=mask;
  for(const char *field: {"scalar ugz", "fluid velocity"}) {
    b.fieldName=field;b.idxVol=0;b.id=1;udfDirichlet(&b);
    double inlet=(!strcmp(field,"scalar ugz"))?b.sScalar:b.uzFluid;
