@@ -14,6 +14,9 @@ timeStepper = tombo1
 checkpointInterval = 1000
 scalars = ALPHA, UGX, UGY, UGZ
 
+[MESH]
+file = "bubbleColumn_3d.re2"
+
 [PROBLEMTYPE]
 equation = navierStokes+variableViscosity
 
