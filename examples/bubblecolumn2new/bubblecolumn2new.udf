@@ -9,6 +9,8 @@ void UDF_LoadKernels(deviceKernelProperties& kernelInfo)
 {
   kernelInfo.define("p_ALPHA_INLET") = bubblecolumn2new::p.alphaInlet;
   kernelInfo.define("p_UG_INLET") = bubblecolumn2new::p.ugInlet;
+  kernelInfo.define("p_INITIAL_CONDITION_MODE") = bubblecolumn2new::p.initialConditionMode;
+  kernelInfo.define("p_SHARP_FRONT_TIME") = bubblecolumn2new::p.sharpFrontTime;
   bubblecolumn2new::registerKernels(kernelInfo);
 }
 
@@ -42,6 +44,17 @@ void UDF_Setup0(MPI_Comm, setupAide &)
   p.ugInitial = p.ugInlet;
   platform->par->extract("casedata", "uginitial", p.ugInitial);
   platform->par->extract("casedata", "gasinitialvelocity", p.ugInitial);
+  platform->par->extract("casedata", "initialconditionmode", p.initialConditionMode);
+  platform->par->extract("casedata", "sharpfronttime", p.sharpFrontTime);
+  // For a uniform fresh start, default to the fully established inlet alpha.
+  p.alphaInitial = p.alphaInlet;
+  platform->par->extract("casedata", "alphainitial", p.alphaInitial);
+  nekrsCheck(p.initialConditionMode < 0 || p.initialConditionMode > 2
+                 || !std::isfinite(p.sharpFrontTime) || p.sharpFrontTime < 0.0
+                 || !std::isfinite(p.alphaInitial) || p.alphaInitial < 0.0 || p.alphaInitial > 1.0,
+             platform->comm.mpiComm(), EXIT_FAILURE,
+             "%s", "Startup requires initialConditionMode=0/1/2, finite sharpFrontTime >= 0, "
+             "and alphaInitial in [0,1].\n");
   platform->par->extract("casedata", "initialplumeheight", p.initialPlumeHeight);
   platform->par->extract("casedata", "initialplumethickness", p.initialPlumeThickness);
   nekrsCheck(!(std::isfinite(p.initialPlumeHeight) && p.initialPlumeHeight >= 0.0
@@ -155,14 +168,27 @@ void UDF_Setup()
                "Scalar %s requires transportCoeff=1 for the normalized UG equations\n", names[i]);
   }
   bubblecolumn2new::allocate();
-  if (platform->options.getArgs("RESTART FILE NAME").empty()) {
-    const auto &p = bubblecolumn2new::p;
-    bubblecolumn2new::initializePlumeKernel(
-        nrs->meshV->Nlocal, nrs->fieldOffset,
-        p.alphaInlet, p.ugInitial, p.initialPlumeHeight, p.initialPlumeThickness,
-        nrs->meshV->o_z,
+  const auto &p = bubblecolumn2new::p;
+  const bool freshStart = platform->options.getArgs("RESTART FILE NAME").empty();
+  if (freshStart) {
+    bubblecolumn2new::initializeColumnKernel(
+        nrs->meshV->Nlocal, nrs->fieldOffset, p.initialConditionMode,
+        p.alphaInlet, p.alphaInitial, p.ugInitial, p.initialPlumeHeight, p.initialPlumeThickness,
+        nrs->meshV->o_z, bubblecolumn2new::o_inletVelocityWeight,
         nrs->scalar->o_solution("alpha"), nrs->scalar->o_solution("ugx"),
         nrs->scalar->o_solution("ugy"), nrs->scalar->o_solution("ugz"), nrs->fluid->o_U);
+    if (p.initialConditionMode != 0) {
+      platform->linAlg->fill(nrs->meshV->Nlocal, 0.0, nrs->fluid->o_P);
+    }
+  }
+  if (platform->comm.mpiRank() == 0) {
+    const char *mode = p.initialConditionMode == 0 ? "smooth plume" :
+                       p.initialConditionMode == 1 ? "empty column, sharp inlet front" :
+                                                     "uniform alpha";
+    printf("bubblecolumn2new startup: mode=%d (%s), %s; alphaInitial=%g "
+           "gasInitialVelocity=%g alphaInlet=%g gasInletVelocity=%g sharpFrontTime=%g s\n",
+           p.initialConditionMode, mode, freshStart ? "fresh initialization" : "restart fields retained",
+           p.alphaInitial, p.ugInitial, p.alphaInlet, p.ugInlet, p.sharpFrontTime);
   }
   bubblecolumn2new::initializeHistory();
   nrs->userSource = &bubblecolumn2new::addExplicitSources;

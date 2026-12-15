@@ -19,6 +19,69 @@ Default settings: `virtualMassEnabled=1`, `virtualMassCoefficient=0.5`,
 Method 2, but its gas drag implicit splitting now uses lagged UM instead of
 lagged UL, so time-discrete results need not be identical.
 
+## Initial and inlet conditions
+
+Choose one mode in `[CASEDATA]`. The original example remains mode 0
+by default. Only the fresh-start IC and inlet alpha/UM prescription change;
+the boundary IDs and types, gas inlet speed, wall conditions, outlet
+conditions, virtual mass, drag and stabilization are otherwise unchanged.
+
+| initialConditionMode | Initial alpha | Inlet alpha |
+|---|---|---|
+| 0 (default) | Original bottom tanh plume | alphaInlet from the start |
+| 1 | Exactly zero throughout the column | Smooth sharp front, 0 to alphaInlet |
+| 2 | Spatially uniform alphaInitial | alphaInlet from the start |
+
+**Mode 1: liquid-filled column with a sharp injection front**
+
+```ini
+initialConditionMode = 1
+sharpFrontTime = 0.05
+alphaInlet = 0.016667
+gasInletVelocity = 0.3
+gasInitialVelocity = 0.3
+```
+
+For positive sharpFrontTime (seconds), let
+`s = clamp(t/sharpFrontTime, 0, 1)`. At the inlet,
+`alpha(t) = alphaInlet*s*s*(3-2*s)`. For sharpFrontTime=0, use the
+instantaneous Dirichlet step to alphaInlet. A smaller positive duration makes
+the injection front sharper; resolve the duration with the chosen timestep.
+The gas speed at the inlet stays constant, and the mixture inlet speed uses
+the identical ramped alpha: `UMz = alpha(t)*UGz`. Both velocities retain the
+existing shared inlet/wall rim mask. The initial mixture velocity is zero;
+the nonzero gasInitialVelocity in the gas-free region is a numerical
+extension of UG, not an initial gas inventory.
+
+**Mode 2: uniformly distributed bubbles**
+
+```ini
+initialConditionMode = 2
+alphaInitial = 0.016667
+alphaInlet = 0.016667
+gasInletVelocity = 0.3
+gasInitialVelocity = 0.3
+```
+
+At initialization, every alpha node, including walls, is alphaInitial.
+In modes 1 and 2, UGz is gasInitialVelocity away from no-slip wall nodes;
+those wall nodes are initialized to zero velocity. UMy and UMx are zero,
+and UMz is alpha*UGz, so reconstructed UL is initially zero. Initial pressure
+is set to zero in these two modes; the native solver adjusts the pressure.
+If alphaInitial is omitted it defaults to alphaInlet. Choose matching
+alphaInitial/alphaInlet and gasInitialVelocity/gasInletVelocity to avoid an
+artificial inlet discontinuity for the uniform start. An intentional
+mismatch is allowed, and the native solver imposes the inlet values when
+advancing the solution. For mode 1 retain alphaMinimum=0 to allow gas-free
+regions when clipping is enabled.
+
+A restart takes precedence over all initialization modes. The mode still
+controls the inlet boundary condition, and mode 1 uses absolute simulation
+time (not time elapsed since restarting), so an already completed ramp is
+not repeated. For a new startup comparison, remove startFrom. The stability
+log reports targetInletAlpha and the corresponding nominal full-area inlet
+gas flux; the actual integrated flux incorporates the existing rim mask.
+
 ## Governing equations
 Let a=alpha, b=1-a, C=enabled*Cvm, rhoM=a*rhoG+b*rhoL,
 Q=b*rhoG+C*rhoM, and Ki=Kd/a (Schiller-Naumann, evaluated without dividing by a).
@@ -45,9 +108,10 @@ volume-weighted momentum equation (not the mass-weighted momentum equation).
 The acceleration-history VM source is eliminated entirely. Gravity is
 unchanged, since equal phase gravity accelerations are in the null space of
 the interphase acceleration difference. The kinematic drift stress is essential
-and remains enabled. The original boundary conditions, smooth plume
-initialization, outlet damping, conservative cubature alpha transport, material
-UG advection and all numerical regularization settings are retained.
+and remains enabled. The original smooth plume remains the default; the startup modes above
+provide optional inlet/initial conditions. Outlet damping, conservative
+cubature alpha transport, material UG advection and all numerical
+regularization settings are retained.
 
 The analytic pressure and drag formulas are exact for 0<a<1. As in the parent
 case, b is floored by alphaFloor (default 1e-6) where needed; at a=0 the gas
@@ -92,6 +156,11 @@ alpha solver is intended; the old numerical diffusion, filters and clipping
 remain distinct from physical interphase dispersion.
 
 ## Verification
+Run `python3 tests/startup_conditions.py` for serial C++ checks of the actual
+initialization kernel, boundary UDF and inlet-alpha monitor. It checks all
+three modes, the zero-duration step, two finite ramp durations, stationary
+initial/inlet liquid, no-slip wall velocities and the preserved original plume.
+
 Run `python3 tests/analytical_virtual_mass.py`. This compiles the actual
 modified pointwise kernels as C++ and compares 28 combinations of alpha and
 Cvm with direct dimensional two-by-two inversion, including pressure, gravity,

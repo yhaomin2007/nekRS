@@ -19,6 +19,9 @@ struct Parameters {
   dfloat alphaInlet;
   dfloat ugInlet;
   dfloat ugInitial = 0.0;
+  int initialConditionMode = 0;
+  dfloat sharpFrontTime = 0.05;
+  dfloat alphaInitial = 0.0;
   dfloat initialPlumeHeight = 0.05;
   dfloat initialPlumeThickness = 0.01;
   dfloat gravity[3];
@@ -150,7 +153,7 @@ static occa::kernel reconstructGasVelocityKernel;
 static occa::kernel postProcessGasVelocityKernel;
 static occa::kernel clipAlphaKernel;
 static occa::kernel clipVectorMagnitudeKernel;
-static occa::kernel initializePlumeKernel, buildGasFluxKernel, addGasStressKernel;
+static occa::kernel initializeColumnKernel, buildGasFluxKernel, addGasStressKernel;
 static occa::kernel buildLiquidVelocityKernel;
 static occa::kernel buildEquationTermsKernel;
 static occa::kernel buildMixtureForceKernel;
@@ -197,7 +200,7 @@ inline void registerKernels(deviceKernelProperties &kernelInfo)
         platform->kernelRequests.load(request, "clipVectorMagnitude");
     buildGasFluxKernel = platform->kernelRequests.load(request, "buildGasFlux");
     addGasStressKernel = platform->kernelRequests.load(request, "addGasStress");
-    initializePlumeKernel = platform->kernelRequests.load(request, "initializePlume");
+    initializeColumnKernel = platform->kernelRequests.load(request, "initializeColumn");
     buildLiquidVelocityKernel = platform->kernelRequests.load(request, "buildLiquidVelocity");
     buildEquationTermsKernel = platform->kernelRequests.load(request, "buildEquationTerms");
     buildMixtureForceKernel = platform->kernelRequests.load(request, "buildMixtureForce");
@@ -1447,6 +1450,14 @@ inline void printDragLocations(double time, int tstep)
   }
 }
 
+// Match the time-dependent alpha Dirichlet value in bubblecolumn2newBoundary.oudf.
+inline dfloat inletAlphaAtTime(double time)
+{
+  if (p.initialConditionMode != 1 || p.sharpFrontTime <= 0.0) return p.alphaInlet;
+  const dfloat s = std::max<dfloat>(0.0, std::min<dfloat>(1.0, time / p.sharpFrontTime));
+  return p.alphaInlet * s * s * (3.0 - 2.0 * s);
+}
+
 inline void printStabilityMonitors(double time, int tstep)
 {
   if (p.stabilityMonitorEnabled == 0.0
@@ -1524,8 +1535,10 @@ inline void printStabilityMonitors(double time, int tstep)
       inletArea > 0.0 ? inletAlphaIntegral / inletArea : 0.0;
   const dfloat inletQgFlux = nrs->meshV->surfaceAreaNormalMultiplyVectorIntegrate(
       offset, o_inletBoundaryID, o_qg);
+  const dfloat prescribedInletAlpha = inletAlphaAtTime(time);
+  // Nominal full inlet area, as in the original monitor; rim velocities are masked.
   const dfloat prescribedQgFluxMagnitude =
-      p.alphaInlet * std::abs(p.ugInlet) * inletArea;
+      prescribedInletAlpha * std::abs(p.ugInlet) * inletArea;
 
   if (platform->comm.mpiRank() == 0) {
     printf("bubblecolumn2new stability step=%d time=%.8e max|divTarget|=%.8e "
@@ -1534,7 +1547,7 @@ inline void printStabilityMonitors(double time, int tstep)
            "maxActiveBgGradP=%.8e maxInactiveBgGradP=%.8e "
            "max|ug|=%.8e CFL(ug)=%.8e max|tauDrift|=%.8e "
            "max(lambdaD*dt)=%.8e "
-           "inletArea=%.8e inletMean(alpha)=%.8e "
+           "inletArea=%.8e inletMean(alpha)=%.8e targetInletAlpha=%.8e "
            "inletIntegral(qg.n)=%.8e prescribed|inletFlux|=%.8e\n",
            tstep,
            time,
@@ -1552,6 +1565,7 @@ inline void printStabilityMonitors(double time, int tstep)
            maxDragStep,
            inletArea,
            inletAlphaAverage,
+           prescribedInletAlpha,
            inletQgFlux,
            prescribedQgFluxMagnitude);
   }
