@@ -1,0 +1,22 @@
+void udfDirichlet(bcData *bc)
+{
+  const dfloat shape=bc->usrwrk[bc->idxVol];
+  const dfloat rim=shape>0 ? fmin(1.0,shape) : 0.0;
+  if (isField("fluid velocity")) {
+    bc->uxFluid=0.0;
+    bc->uyFluid=0.0;
+    bc->uzFluid=bc->id==1 ? shape*(p_ALPHA_INLET*p_UG_INLET+(1-p_ALPHA_INLET)*p_UL_INLET) : 0.0;
+  } else if (isField("fluid pressure")) {
+    bc->pFluid=0.0;
+  } else if (isField("scalar alpha")) {
+    bc->sScalar=p_ALPHA_INLET;
+  } else if (isField("scalar ugx") || isField("scalar ugy")) {
+    bc->sScalar=0.0;
+  } else if (isField("scalar ugz")) {
+    bc->sScalar=bc->id==1 ? p_UG_INLET*shape : 0.0;
+  } else if (isField("scalar k")) {
+    bc->sScalar=bc->id==1 ? p_K_INLET*rim : 0.0;
+  } else if (isField("scalar tau")) {
+    bc->sScalar=bc->id==1 ? p_TAU_INLET*rim*rim : 0.0;
+  }
+}

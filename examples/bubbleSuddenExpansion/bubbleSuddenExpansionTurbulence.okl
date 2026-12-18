@@ -1,0 +1,123 @@
+// Case-local liquid-phase k-tau closure, based on the KTAU branch of the
+// NekRS RANSktau plugin (not SST). All scalar equations are normalized by
+// phase mass. The phase-volume diffusion correction is in liquidKTau.
+@kernel void positiveKTau(const dlong N,
+                         @ restrict dfloat *k, @ restrict dfloat *tau)
+{
+  for (dlong n=0; n<N; ++n; @tile(p_blockSize,@outer,@inner)) {
+    k[n] = k[n] < 0 ? 0 : k[n];
+    tau[n] = tau[n] < 0 ? 0 : tau[n];
+  }
+}
+
+@kernel void sqrtTau(const dlong N, @ restrict const dfloat *tau,
+                     @ restrict dfloat *root)
+{
+  for (dlong n=0; n<N; ++n; @tile(p_blockSize,@outer,@inner))
+    root[n] = sqrt(tau[n] > 0 ? tau[n] : 0);
+}
+
+@kernel void liquidKTau(const dlong N, const dlong offset,
+    const int enabled, const dfloat nu, const dfloat alphaFloor,
+    @ restrict const dfloat *alpha, @ restrict const dfloat *k,
+    @ restrict const dfloat *tau, @ restrict const dfloat *ul,
+    @ restrict const dfloat *gradUl, @ restrict const dfloat *gradAlpha,
+    @ restrict const dfloat *gradK, @ restrict const dfloat *gradTau,
+    @ restrict const dfloat *gradRootTau,
+    @ restrict dfloat *nuT, @ restrict dfloat *diffK, @ restrict dfloat *diffTau,
+    @ restrict dfloat *sourceK, @ restrict dfloat *sourceTau,
+    @ restrict dfloat *diagK, @ restrict dfloat *diagTau)
+{
+  for (dlong n=0; n<N; ++n; @tile(p_blockSize,@outer,@inner)) {
+    const dfloat a=fmin(1.0,fmax(0.0,alpha[n]));
+    const dfloat b=fmax(1-a,alphaFloor);
+    const dfloat kk=fmax(0.0,k[n]), tt=fmax(0.0,tau[n]);
+    const dfloat nut=enabled ? kk*tt : 0.0;
+    nuT[n]=nut;
+    diffK[n]=nu+0.6*nut;
+    diffTau[n]=nu+0.5*nut;
+    dfloat sk=0, st=0, xk=0, xtq=0, s2=0;
+    for (int i=0;i<3;++i) {
+      const dlong id=n+i*offset;
+      // rho-normalized (1/b) div(b D grad(phi)) = div(D grad(phi))
+      // - (D/b)*grad(alpha).grad(phi). Native solve handles div(D grad).
+      sk-=(ul[id]+diffK[n]*gradAlpha[id]/b)*gradK[id];
+      st-=(ul[id]+diffTau[n]*gradAlpha[id]/b)*gradTau[id];
+      xk-=gradK[id]*gradTau[id];
+      xtq+=gradRootTau[id]*gradRootTau[id];
+      for (int j=0;j<3;++j) {
+        const dfloat sij=0.5*(gradUl[n+(3*i+j)*offset]+gradUl[n+(3*j+i)*offset]);
+        s2+=sij*sij;
+      }
+    }
+    diagK[n]=0; diagTau[n]=0;
+    if (enabled) {
+      // Constants and source split of the native KTAU branch, Pope off,
+      // f_beta_star=1 (native default identical numerator/denominator).
+      const dfloat itau=tt>0 ? 1.0/(tt+1e-8) : 0.0;
+      const dfloat yk=0.09*itau;
+      const dfloat sw0=xk>0 ? -0.125*xk : 0.0;
+      // Liquid velocity need not be solenoidal. Use deviatoric strain
+      // and the isotropic Reynolds-stress work in production; limit negative
+      // production to zero to preserve the implicit sink structure.
+      const dfloat divUl=gradUl[n]+gradUl[n+4*offset]+gradUl[n+8*offset];
+      const dfloat prodRate=fmax(0.0,tt*fmax(0.0,2*s2-2.0/3.0*divUl*divUl)-2.0/3.0*divUl);
+      const dfloat gwp=0.52*prodRate;
+      const dfloat sTau=fmin(8*nu*xtq,8*0.0708/3);
+      const dfloat sTauP=4*kk*xtq;
+      sk+=fmin(kk*prodRate,10*yk*kk);
+      st+=0.0708-(tt<1e-8 ? sTau : 0.0);
+      diagK[n]=yk;
+      diagTau[n]=gwp-sw0+sTauP+(tt<1e-8 ? 0.0 : sTau*itau);
+    }
+    sourceK[n]=sk;
+    sourceTau[n]=st;
+  }
+}
+
+// F_g = -Ctd rho_l k_l grad(alpha), F_l = -F_g, then apply the same
+// coupled phase-inertia inverse used for the parent Method 2 drag force.
+// The dormant-phase regularization uses a/max(a,alphaFloor) in F_g.
+@kernel void addTurbulentDispersion(const dlong N, const dlong offset,
+    const dfloat rhoL, const dfloat rhoG, const dfloat C,
+    const dfloat Ctd, const dfloat alphaFloor,
+    @ restrict const dfloat *alpha, @ restrict const dfloat *k,
+    @ restrict const dfloat *gradAlpha, @ restrict dfloat *sourceG,
+    @ restrict dfloat *sourceM, @ restrict dfloat *forceMagnitude)
+{
+  for (dlong n=0; n<N; ++n; @tile(p_blockSize,@outer,@inner)) {
+    const dfloat a=fmin(1.0,fmax(0.0,alpha[n])), b=1-a;
+    const dfloat Q=fmax(b,alphaFloor)*rhoG+C*(a*rhoG+b*rhoL);
+    const dfloat scale=(a>0 && b>0) ? -Ctd*rhoL*fmax(0.0,k[n])/fmax(a,alphaFloor) : 0.0;
+    dfloat f2=0;
+    for (int i=0;i<3;++i) {
+      const dlong id=n+i*offset;
+      const dfloat fg=scale*gradAlpha[id]; // F_g/a
+      const dfloat sg=b*fg/Q;
+      const dfloat sl=-a*(rhoG/rhoL)*fg/Q;
+      sourceG[id]+=sg;
+      sourceM[id]+=a*sg+b*sl;
+      f2+=(a*fg)*(a*fg);
+    }
+    forceMagnitude[n]=sqrt(f2);
+  }
+}
+
+// Initialize a continuous core jet (through the step) with no velocity
+// outside the upstream radius; both phase flow rates use the same shape.
+@kernel void initializeExpansion(const dlong N, const dlong offset,
+    const dfloat a, const dfloat ug0, const dfloat ul0,
+    const dfloat k0, const dfloat tau0,
+    @ restrict const dfloat *shape, @ restrict const dfloat *wall,
+    @ restrict dfloat *alpha, @ restrict dfloat *ugx,
+    @ restrict dfloat *ugy, @ restrict dfloat *ugz,
+    @ restrict dfloat *um, @ restrict dfloat *k, @ restrict dfloat *tau)
+{
+  for (dlong n=0;n<N;++n; @tile(p_blockSize,@outer,@inner)) {
+    alpha[n]=a;
+    ugx[n]=0; ugy[n]=0; ugz[n]=ug0*shape[n];
+    um[n]=0; um[n+offset]=0;
+    um[n+2*offset]=(a*ug0+(1-a)*ul0)*shape[n];
+    k[n]=k0*wall[n]; tau[n]=tau0*wall[n]*wall[n];
+  }
+}

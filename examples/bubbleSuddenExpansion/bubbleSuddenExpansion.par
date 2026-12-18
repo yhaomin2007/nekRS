@@ -1,0 +1,136 @@
+userSections = CASEDATA
+
+[GENERAL]
+polynomialOrder = 4
+cubaturePolynomialOrder = 8
+stopAt = endTime
+endTime = 0.5
+dt = 1e-5
+timeStepper = tombo1
+checkpointControl = simulationTime
+checkpointInterval = 0.05
+scalars = ALPHA, UGX, UGY, UGZ, K, TAU
+# Restart must include all six scalars.
+# startFrom = bubbleSuddenExpansion0.f00001
+
+[MESH]
+file = "bubbleSuddenExpansion.re2"
+
+[PROBLEMTYPE]
+equation = navierStokes+variableViscosity
+
+[FLUID PRESSURE]
+residualTol = 1e-6
+
+[FLUID VELOCITY]
+# 1=inlet, 2=outlet, 3=wall (including expansion shoulder)
+boundaryTypeMap = udfDirichlet, zeroNeumann, zeroDirichlet
+residualTol = 1e-6
+rho = 998.2
+viscosity = 1e-3
+
+[SCALAR ALPHA]
+boundaryTypeMap = udfDirichlet, zeroNeumann, zeroNeumann
+residualTol = 1e-7
+transportCoeff = 1.0
+diffusionCoeff = 1e-5
+# Set to 0 in the physical-dispersion-only comparison.
+regularization = none
+
+[SCALAR UGX]
+boundaryTypeMap = udfDirichlet, zeroNeumann, udfDirichlet
+residualTol = 1e-7
+transportCoeff = 1.0
+diffusionCoeff = 1e-5
+regularization = none
+
+[SCALAR UGY]
+boundaryTypeMap = udfDirichlet, zeroNeumann, udfDirichlet
+residualTol = 1e-7
+transportCoeff = 1.0
+diffusionCoeff = 1e-5
+regularization = none
+
+[SCALAR UGZ]
+boundaryTypeMap = udfDirichlet, zeroNeumann, udfDirichlet
+residualTol = 1e-7
+transportCoeff = 1.0
+diffusionCoeff = 1e-5
+regularization = none
+
+[SCALAR K]
+boundaryTypeMap = udfDirichlet, zeroNeumann, udfDirichlet
+residualTol = 1e-8
+transportCoeff = 1.0
+# Updated in UDF to nu_l + sigma_k*nu_t
+diffusionCoeff = 1.001803246e-6
+
+[SCALAR TAU]
+boundaryTypeMap = udfDirichlet, zeroNeumann, udfDirichlet
+residualTol = 1e-8
+transportCoeff = 1.0
+# Updated in UDF to nu_l + sigma_tau*nu_t
+diffusionCoeff = 1.001803246e-6
+
+[CASEDATA]
+rhoLiquid = 998.2
+rhoGas = 1.2
+muLiquid = 1e-3
+muGas = 1.8e-5
+alphaInlet = 0.12
+alphaInitial = 0.12
+# Intrinsic velocities calculated from superficial velocities 0.30 and 1.57.
+gasInletVelocity = 2.5
+liquidInletVelocity = 1.784090909090909
+# Approximate inlet turbulence: 5% intensity, scale 0.07*D1.
+kInlet = 0.0119358
+tauInlet = 0.01755
+# Smooth, flux-normalized inlet/core-jet shape (not measured profile).
+inletProfilePower = 20
+turbulenceEnabled = 1
+turbulentDispersionEnabled = 1
+turbulentDispersionCoefficient = 2.0
+gravityX = 0
+gravityY = 0
+gravityZ = -9.81
+alphaFloor = 1e-6
+alphaClipEnabled = 1
+alphaMinimum = 0
+alphaMaximum = 0.999
+alphaExplicitFilterModes = 1
+alphaExplicitFilterStrength = 0
+subtractAlphaDiffusion = 0
+subtractUgxDiffusion = 0
+subtractUgyDiffusion = 0
+subtractUgzDiffusion = 0
+zRampBottom = 0.34
+zRampTop = 0.36
+outletDampingFactor = 1
+gasVelocityClipEnabled = 0
+gasVelocityMaximum = 10
+volumeVelocityClipEnabled = 0
+volumeVelocityMaximum = 10
+gasMomentumCutoff = 1e-4
+gasMomentumFullyActive = 1e-3
+gasPressureEnabled = 1
+gasPressureInletMaskEnabled = 0
+gasPressureGradientMethod = 0
+gasPressureGradientFilterEnabled = 0
+gasPressureGradientFilterWeight = 0.2
+dragEnabled = 1
+mixtureDragEnabled = 1
+bubbleDiameter = 2e-3
+driftStressEnabled = 1
+virtualMassEnabled = 1
+virtualMassCoefficient = 0.5
+gasVelocityLowAlphaCutoffEnabled = 0
+smoothGasVelocityMaskEnabled = 0
+mixtureDragRampEnabled = 0
+dragAlphaCutoff = 0
+dragSlipLimitEnabled = 0
+# Required to transform the liquid RANS stress into the mixture equation;
+# native implicit mixture viscosity is an approximate preconditioner/split.
+mixtureViscousCorrectionEnabled = 1
+stabilityMonitorEnabled = 1
+stabilityMonitorInterval = 100
+validationOutputInterval = 100
