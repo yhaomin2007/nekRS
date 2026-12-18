@@ -34,7 +34,7 @@ inline void extractProfiles(double time)
   auto scalarSamples=[&](const occa::memory &field) {
     std::vector<dfloat> values(np);
     interp->eval(1,offset,field,np,o_values);
-    if(root) o_values.copyTo(values.data(),np);
+    if(root) o_values.copyTo(values,np);
     return values;
   };
   auto alpha=scalarSamples(nrs->scalar->o_solution("alpha"));
@@ -45,7 +45,7 @@ inline void extractProfiles(double time)
   interp->eval(3,offset,o_ul,np,o_values);
   if (!root) return;
   std::vector<dfloat> ul(3*np);
-  o_values.copyTo(ul.data(),3*np);
+  o_values.copyTo(ul,3*np);
   static std::ofstream file("radialProfiles.csv",std::ios::app);
   if(file.tellp()==0)
     file<<"time,z,r_over_R,valid_points,alpha,Ul_z,Ul_r,Ug_z,k_l,tau_l,nu_t_l\n";

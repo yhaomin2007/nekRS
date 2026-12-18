@@ -355,7 +355,7 @@ inline void allocate()
     // Hold the wall mask separately for turbulence initialization.
     o_wallMask.resize(offset);
     o_wallMask.copyFrom(o_inletVelocityWeight, offset);
-    o_inletVelocityWeight.copyTo(weight.data(), offset);
+    o_inletVelocityWeight.copyTo(weight, offset);
     std::vector<dfloat> x(mesh->Nlocal), y(mesh->Nlocal), z(mesh->Nlocal);
     mesh->o_x.copyTo(x.data(), mesh->Nlocal);
     mesh->o_y.copyTo(y.data(), mesh->Nlocal);
@@ -376,7 +376,7 @@ inline void allocate()
     platform->linAlg->scale(mesh->Nlocal, area/integral, o_inletVelocityWeight);
     // Smooth the startup turbulence toward every physical wall, including
     // the annular expansion shoulder. At the inlet match the BC rim factor.
-    o_wallMask.copyTo(weight.data(), offset);
+    o_wallMask.copyTo(weight, offset);
     for (dlong n=0;n<mesh->Nlocal;++n) {
       const dfloat r=std::hypot(x[n],y[n]);
       const dfloat wallDistance=z[n]<0 ? std::max<dfloat>(0,0.025-r) :
