@@ -1,0 +1,278 @@
+#include "bubbleColumnVaidheeswaran2017Terms.hpp"
+#include "bubbleColumnVaidheeswaran2017Cubature.hpp"
+
+#ifdef __okl__
+#include "bubbleColumnVaidheeswaran2017.oudf"
+#endif
+
+void UDF_LoadKernels(deviceKernelProperties& kernelInfo)
+{
+  kernelInfo.define("p_ALPHA_INLET") = bubbleColumnVaidheeswaran2017::p.alphaInlet;
+  kernelInfo.define("p_UG_INLET") = bubbleColumnVaidheeswaran2017::p.ugInlet;
+  kernelInfo.define("p_INITIAL_CONDITION_MODE") = bubbleColumnVaidheeswaran2017::p.initialConditionMode;
+  kernelInfo.define("p_SHARP_FRONT_TIME") = bubbleColumnVaidheeswaran2017::p.sharpFrontTime;
+  bubbleColumnVaidheeswaran2017::registerKernels(kernelInfo);
+}
+
+void UDF_Setup0(MPI_Comm, setupAide &)
+{
+  // The native velocity is the phase-volume average
+  //   u_v = (1-alpha) u_l + alpha u_g.
+  // For incompressible phases without phase change, div(u_v)=0 exactly.
+  // NekRS uses 1/rho in its pressure operator, so the property callback stores
+  // rho_p = 1/Bm, the analytically coupled mixture pressure mobility.
+  platform->options.setArgs("LOWMACH", "FALSE");
+  platform->options.setArgs("FLUID PRESSURE ELLIPTIC COEFF FIELD", "TRUE");
+  platform->options.setArgs("FLUID PRESSURE RHO SPLITTING", "FALSE");
+  // Core registrations copy platform->kernelInfo after setup0. OCCA emits
+  // literal headers after its includes, so this supplies only missing c_I.
+  int N = 0, cubN = 0;
+  platform->options.getArgs("POLYNOMIAL DEGREE", N);
+  platform->options.getArgs("CUBATURE POLYNOMIAL DEGREE", cubN);
+  const auto interpolationHeader = bubbleColumnVaidheeswaran2017::missingCubatureInterpolationHeader(N, cubN);
+  if (!interpolationHeader.empty()) {
+    platform->kernelInfo["headers"].asArray();
+    platform->kernelInfo["headers"] += interpolationHeader;
+  }
+  auto &p = bubbleColumnVaidheeswaran2017::p;
+  platform->par->extract("casedata", "rholiquid", p.rhoLiquid);
+  platform->par->extract("casedata", "rhogas", p.rhoGas);
+  platform->par->extract("casedata", "muliquid", p.muLiquid);
+  platform->par->extract("casedata", "mugas", p.muGas);
+  platform->par->extract("casedata", "alphainlet", p.alphaInlet);
+  platform->par->extract("casedata", "gasinletvelocity", p.ugInlet);
+  platform->par->extract("casedata", "superficialgasvelocity", p.superficialGasVelocity);
+  nekrsCheck(!std::isfinite(p.superficialGasVelocity) || p.superficialGasVelocity < 0.0
+                 || !std::isfinite(p.ugInlet) || p.ugInlet <= 0.0,
+             platform->comm.mpiComm(), EXIT_FAILURE,
+             "%s", "Require superficialGasVelocity >= 0 and gasInletVelocity > 0.\n");
+  // jg is based on the whole column (0.1*0.02 m^2), not the sparger.
+  // jg=0 selects explicit alphaInlet for backward-compatible custom runs.
+  if (p.superficialGasVelocity > 0.0)
+    p.alphaInlet = p.superficialGasVelocity * 0.002 / (0.0003 * p.ugInlet);
+  p.ugInitial = p.ugInlet;
+  platform->par->extract("casedata", "uginitial", p.ugInitial);
+  platform->par->extract("casedata", "gasinitialvelocity", p.ugInitial);
+  platform->par->extract("casedata", "initialconditionmode", p.initialConditionMode);
+  platform->par->extract("casedata", "sharpfronttime", p.sharpFrontTime);
+  // For a uniform fresh start, default to the fully established inlet alpha.
+  p.alphaInitial = p.alphaInlet;
+  platform->par->extract("casedata", "alphainitial", p.alphaInitial);
+  nekrsCheck(p.initialConditionMode < 0 || p.initialConditionMode > 2
+                 || !std::isfinite(p.sharpFrontTime) || p.sharpFrontTime < 0.0
+                 || !std::isfinite(p.alphaInitial) || p.alphaInitial < 0.0 || p.alphaInitial > 1.0,
+             platform->comm.mpiComm(), EXIT_FAILURE,
+             "%s", "Startup requires initialConditionMode=0/1/2, finite sharpFrontTime >= 0, "
+             "and alphaInitial in [0,1].\n");
+  platform->par->extract("casedata", "initialplumeheight", p.initialPlumeHeight);
+  platform->par->extract("casedata", "initialplumethickness", p.initialPlumeThickness);
+  nekrsCheck(!(std::isfinite(p.initialPlumeHeight) && p.initialPlumeHeight >= 0.0
+               && std::isfinite(p.initialPlumeThickness) && p.initialPlumeThickness > 0.0
+               && std::isfinite(p.alphaInlet) && p.alphaInlet >= 0.0 && p.alphaInlet <= 1.0
+               && std::isfinite(p.ugInlet) && std::isfinite(p.ugInitial) && std::isfinite(p.rhoLiquid) && p.rhoLiquid > 0.0
+               && std::isfinite(p.rhoGas) && p.rhoGas > 0.0),
+             platform->comm.mpiComm(), EXIT_FAILURE,
+             "%s", "Plume initialization requires valid height/thickness, alphaInlet, "
+             "gasInitialVelocity and positive phase densities.\n");
+  platform->par->extract("casedata", "gravityx", p.gravity[0]);
+  platform->par->extract("casedata", "gravityy", p.gravity[1]);
+  platform->par->extract("casedata", "gravityz", p.gravity[2]);
+  platform->par->extract("casedata", "alphafloor", p.alphaFloor);
+  // Retain the old spelling as an alias; the documented key takes precedence.
+  platform->par->extract("casedata", "alphaclippenabled", p.alphaClippingEnabled);
+  platform->par->extract("casedata", "alphaclipenabled", p.alphaClippingEnabled);
+  platform->par->extract("casedata", "alphaexplicitfiltermodes", p.alphaExplicitFilterModes);
+  platform->par->extract("casedata", "alphaexplicitfilterstrength", p.alphaExplicitFilterStrength);
+  platform->par->extract("casedata", "gasvelocitylowalphacutoffenabled", p.gasVelocityLowAlphaCutoffEnabled);
+  platform->par->extract("casedata", "alphaminimum", p.alphaMinimum);
+  platform->par->extract("casedata", "alphamaximum", p.alphaMaximum);
+  platform->par->extract(
+      "casedata", "subtractalphadiffusion", p.subtractAlphaDiffusion);
+  platform->par->extract("casedata", "subtractugxdiffusion", p.subtractUgDiffusion[0]);
+  platform->par->extract("casedata", "subtractugydiffusion", p.subtractUgDiffusion[1]);
+  platform->par->extract("casedata", "subtractugzdiffusion", p.subtractUgDiffusion[2]);
+  platform->par->extract("casedata", "zrampbottom", p.zRampBottom);
+  platform->par->extract("casedata", "zramptop", p.zRampTop);
+  platform->par->extract("casedata", "outletdampingfactor", p.outletDampingFactor);
+  platform->par->extract("casedata",
+                         "smoothgasvelocitymaskenabled",
+                         p.smoothGasVelocityMaskEnabled);
+  platform->par->extract("casedata", "gasvelocityclipenabled", p.gasVelocityClipEnabled);
+  platform->par->extract("casedata", "gasvelocitymaximum", p.gasVelocityMaximum);
+  platform->par->extract(
+      "casedata", "volumevelocityclipenabled", p.volumeVelocityClipEnabled);
+  platform->par->extract(
+      "casedata", "volumevelocitymaximum", p.volumeVelocityMaximum);
+  platform->par->extract("casedata", "gasmomentumcutoff", p.gasMomentumCutoff);
+  platform->par->extract(
+      "casedata", "gasmomentumfullyactive", p.gasMomentumFullyActive);
+  platform->par->extract("casedata", "gaspressureenabled", p.gasPressureEnabled);
+  platform->par->extract("casedata", "gaspressureinletmaskenabled", p.gasPressureInletMaskEnabled);
+  platform->par->extract(
+      "casedata", "gaspressuregradientmethod", p.gasPressureGradientMethod);
+  platform->par->extract("casedata",
+                         "gaspressuregradientfilterenabled",
+                         p.gasPressureGradientFilterEnabled);
+  platform->par->extract("casedata",
+                         "gaspressuregradientfilterweight",
+                         p.gasPressureGradientFilterWeight);
+  platform->par->extract("casedata", "dragenabled", p.dragEnabled);
+  platform->par->extract("casedata", "mixturedragrampenabled", p.mixtureDragRampEnabled);
+  platform->par->extract("casedata", "mixturedragrampstartstep", p.mixtureDragRampStartStep);
+  platform->par->extract("casedata", "mixturedragrampsteps", p.mixtureDragRampSteps);
+  nekrsCheck(p.mixtureDragRampEnabled != 0.0
+                 && (p.mixtureDragRampStartStep < 0 || p.mixtureDragRampSteps <= 0),
+             platform->comm.mpiComm(), EXIT_FAILURE,
+             "Mixture drag ramp requires startStep >= 0 and rampSteps > 0 "
+             "(startStep=%d, rampSteps=%d)\n",
+             p.mixtureDragRampStartStep, p.mixtureDragRampSteps);
+  platform->par->extract("casedata", "mixturedragenabled", p.mixtureDragEnabled);
+  platform->par->extract("casedata", "dragalphacutoff", p.dragAlphaCutoff);
+  platform->par->extract("casedata", "dragsliplimitenabled", p.dragSlipLimitEnabled);
+  platform->par->extract("casedata", "dragslipmaximum", p.dragSlipMaximum);
+  nekrsCheck(p.dragSlipLimitEnabled != 0.0
+                 && !(std::isfinite(p.dragSlipMaximum) && p.dragSlipMaximum > 0.0),
+             platform->comm.mpiComm(), EXIT_FAILURE,
+             "dragSlipMaximum must be finite and positive, got %g\n", p.dragSlipMaximum);
+  nekrsCheck(!(p.dragAlphaCutoff >= 0.0 && p.dragAlphaCutoff <= 1.0),
+             platform->comm.mpiComm(), EXIT_FAILURE, "dragAlphaCutoff must be in [0,1], got %g\n", p.dragAlphaCutoff);
+  platform->par->extract("casedata", "bubblediameter", p.bubbleDiameter);
+  nekrsCheck(!(std::isfinite(p.muLiquid) && p.muLiquid > 0.0
+                 && std::isfinite(p.bubbleDiameter) && p.bubbleDiameter > 0.0
+                 && std::isfinite(p.alphaFloor) && p.alphaFloor > 0.0 && p.alphaFloor < 1.0),
+             platform->comm.mpiComm(), EXIT_FAILURE, "%s",
+             "Drag requires positive viscosity/diameter and 0 < alphaFloor < 1.\n");
+  platform->par->extract("casedata", "dragmodel", p.dragModel);
+  platform->par->extract("casedata", "surfacetension", p.surfaceTension);
+  nekrsCheck((p.dragModel != 0 && p.dragModel != 1)
+             || !std::isfinite(p.surfaceTension) || p.surfaceTension <= 0.0
+             || (p.dragModel == 1 && p.rhoLiquid <= p.rhoGas),
+             platform->comm.mpiComm(), EXIT_FAILURE,
+             "%s", "Require dragModel=0/1, surfaceTension>0 and rhoLiquid>rhoGas for Ishii-Chawla.\n");
+  platform->par->extract("casedata", "interfacialpressureenabled", p.interfacialPressureEnabled);
+  platform->par->extract("casedata", "interfacialpressurecoefficient", p.interfacialPressureCoefficient);
+  platform->par->extract("casedata", "bubblecollisionenabled", p.bubbleCollisionEnabled);
+  platform->par->extract("casedata", "bubblecollisioncoefficient", p.bubbleCollisionCoefficient);
+  nekrsCheck((p.interfacialPressureEnabled != 0.0 && p.interfacialPressureEnabled != 1.0)
+             || (p.bubbleCollisionEnabled != 0.0 && p.bubbleCollisionEnabled != 1.0)
+             || !std::isfinite(p.interfacialPressureCoefficient) || p.interfacialPressureCoefficient < 0.0
+             || !std::isfinite(p.bubbleCollisionCoefficient) || p.bubbleCollisionCoefficient < 0.0,
+             platform->comm.mpiComm(), EXIT_FAILURE,
+             "%s", "Short-wave closures require enabled=0/1 and nonnegative finite coefficients.\n");
+  platform->par->extract("casedata", "driftstressenabled", p.driftStressEnabled);
+  platform->par->extract("casedata", "mixtureviscouscorrectionenabled",
+                         p.mixtureViscousCorrectionEnabled);
+  platform->par->extract("casedata", "virtualmassenabled", p.virtualMassEnabled);
+  platform->par->extract("casedata", "virtualmasscoefficient", p.virtualMassCoefficient);
+  nekrsCheck(!(std::isfinite(p.rhoGas) && p.rhoGas > 0.0
+                 && std::isfinite(p.rhoLiquid) && p.rhoLiquid > 0.0
+                 && std::isfinite(p.virtualMassCoefficient) && p.virtualMassCoefficient >= 0.0
+                 && (p.virtualMassEnabled == 0.0 || p.virtualMassEnabled == 1.0)),
+             platform->comm.mpiComm(), EXIT_FAILURE,
+             "%s", "Analytical VM requires positive finite densities, nonnegative Cvm and enabled=0/1.\n");
+  platform->par->extract("casedata", "stabilitymonitorenabled", p.stabilityMonitorEnabled);
+  platform->par->extract("casedata", "stabilitymonitorinterval", p.stabilityMonitorInterval);
+  platform->par->extract(
+      "casedata", "validationoutputinterval", p.validationOutputInterval);
+}
+
+void UDF_Setup()
+{
+  nekrsCheck(nrs->scalar->NSfields != 4 || nrs->scalar->anyCvodeSolver,
+             platform->comm.mpiComm(), EXIT_FAILURE,
+             "%s", "bubbleColumnVaidheeswaran2017 requires ALPHA,UGX,UGY,UGZ with native scalar solvers.\n");
+  const char *names[4] = {"alpha", "ugx", "ugy", "ugz"};
+  for (int i = 0; i < 4; ++i) {
+    auto it = nrs->scalar->nameToIndex.find(names[i]);
+    nekrsCheck(it == nrs->scalar->nameToIndex.end() || it->second != i,
+               platform->comm.mpiComm(), EXIT_FAILURE,
+               "Expected scalar %s at index %d\n", names[i], i);
+    auto range = platform->linAlg->minMax(nrs->meshV->Nlocal,
+        {nrs->scalar->o_transportCoeff(names[i])}, platform->comm.mpiComm());
+    nekrsCheck(std::abs(range[0].first - 1.0) > 1e-12 || std::abs(range[0].second - 1.0) > 1e-12,
+               platform->comm.mpiComm(), EXIT_FAILURE,
+               "Scalar %s requires transportCoeff=1 for the normalized UG equations\n", names[i]);
+  }
+  bubbleColumnVaidheeswaran2017::allocate();
+  const auto &p = bubbleColumnVaidheeswaran2017::p;
+  const bool freshStart = platform->options.getArgs("RESTART FILE NAME").empty();
+  if (freshStart) {
+    bubbleColumnVaidheeswaran2017::initializeColumnKernel(
+        nrs->meshV->Nlocal, nrs->fieldOffset, p.initialConditionMode,
+        p.alphaInlet, p.alphaInitial, p.ugInitial, p.initialPlumeHeight, p.initialPlumeThickness,
+        nrs->meshV->o_z, bubbleColumnVaidheeswaran2017::o_inletVelocityWeight,
+        nrs->scalar->o_solution("alpha"), nrs->scalar->o_solution("ugx"),
+        nrs->scalar->o_solution("ugy"), nrs->scalar->o_solution("ugz"), nrs->fluid->o_U);
+    if (p.initialConditionMode != 0) {
+      platform->linAlg->fill(nrs->meshV->Nlocal, 0.0, nrs->fluid->o_P);
+    }
+  }
+  if (platform->comm.mpiRank() == 0) {
+    const char *mode = p.initialConditionMode == 0 ? "smooth plume" :
+                       p.initialConditionMode == 1 ? "empty column, sharp inlet front" :
+                                                     "uniform alpha";
+    printf("bubbleColumnVaidheeswaran2017 startup: mode=%d (%s), %s; alphaInitial=%g "
+           "gasInitialVelocity=%g alphaInlet=%g gasInletVelocity=%g sharpFrontTime=%g s\n",
+           p.initialConditionMode, mode, freshStart ? "fresh initialization" : "restart fields retained",
+           p.alphaInitial, p.ugInitial, p.alphaInlet, p.ugInlet, p.sharpFrontTime);
+  }
+  if (platform->comm.mpiRank() == 0)
+    printf("Vaidheeswaran2017: jg=%g m/s, dragModel=%d, IP enabled=%g Cp=%g, "
+           "collision enabled=%g Ccoll=%g; pressure variable p_l\n",
+           p.alphaInlet*p.ugInlet*0.0003/0.002, p.dragModel,
+           p.interfacialPressureEnabled, p.interfacialPressureCoefficient,
+           p.bubbleCollisionEnabled, p.bubbleCollisionCoefficient);
+  bubbleColumnVaidheeswaran2017::initializeHistory();
+  nrs->userSource = &bubbleColumnVaidheeswaran2017::addExplicitSources;
+  if (platform->comm.mpiRank() == 0)
+    printf("bubbleColumnVaidheeswaran2017 UG: scalars-first order; conservative cubature alpha and material UG transport; scalar EXT1; UM divergence zero\n");
+  if (platform->comm.mpiRank() == 0)
+    printf("bubbleColumnVaidheeswaran2017 analytical VM: enabled=%g Cvm=%g; coupled pressure and drag coefficients, no acceleration history\n",
+           bubbleColumnVaidheeswaran2017::p.virtualMassEnabled, bubbleColumnVaidheeswaran2017::p.virtualMassCoefficient);
+  if (platform->comm.mpiRank() == 0)
+    printf("bubbleColumnVaidheeswaran2017 drag: UG implicit reaction with lagged mixture velocity; mixture explicit; "
+           "drag excluded from EXT extrapolation\n");
+  if (bubbleColumnVaidheeswaran2017::p.mixtureDragRampEnabled != 0.0 && platform->comm.mpiRank() == 0)
+    printf("bubbleColumnVaidheeswaran2017 mixture drag ramp: startStep=%d rampSteps=%d; "
+           "linear step ramp; explicit mixture drag excluded from EXT extrapolation\n",
+           bubbleColumnVaidheeswaran2017::p.mixtureDragRampStartStep, bubbleColumnVaidheeswaran2017::p.mixtureDragRampSteps);
+  nrs->postScalar = &bubbleColumnVaidheeswaran2017::postProcessAlpha;
+  nrs->scalar->userImplicitLinearTerm = &bubbleColumnVaidheeswaran2017::implicitGasDrag;
+  nrs->userProperties = &bubbleColumnVaidheeswaran2017::updateProperties;
+  nrs->userDivergence = &bubbleColumnVaidheeswaran2017::enforceZeroDivergence;
+}
+
+void UDF_ExecuteStep(double time, int tstep)
+{
+  // Apply an emergency magnitude limiter immediately after the fluid solve so
+  // the bounded volume velocity is used by diagnostics, output, and the next
+  // timestep/CFL evaluation.
+  bubbleColumnVaidheeswaran2017::clipVolumeVelocity();
+  if (tstep > 0) {
+    bubbleColumnVaidheeswaran2017::printStabilityMonitors(time, tstep);
+  }
+  if (nrs->checkpointStep) {
+    // Write reconstructed phase velocities as separate vector fields without
+    // replacing the transported UG checkpoint variables used for restart.
+    bubbleColumnVaidheeswaran2017::reconstructGasVelocity();
+    bubbleColumnVaidheeswaran2017::reconstructLiquidVelocity();
+    const dlong offset = nrs->fieldOffset;
+    std::vector<deviceMemory<dfloat>> gasVelocity = {
+        bubbleColumnVaidheeswaran2017::o_ug.slice(0 * offset, nrs->meshV->Nlocal),
+        bubbleColumnVaidheeswaran2017::o_ug.slice(1 * offset, nrs->meshV->Nlocal),
+        bubbleColumnVaidheeswaran2017::o_ug.slice(2 * offset, nrs->meshV->Nlocal)};
+    nrs->writeToFile(
+        "ug", time, nrs->meshV, {{"velocity", gasVelocity}});
+    std::vector<deviceMemory<dfloat>> liquidVelocity = {
+        bubbleColumnVaidheeswaran2017::o_ul.slice(0 * offset, nrs->meshV->Nlocal),
+        bubbleColumnVaidheeswaran2017::o_ul.slice(1 * offset, nrs->meshV->Nlocal),
+        bubbleColumnVaidheeswaran2017::o_ul.slice(2 * offset, nrs->meshV->Nlocal)};
+    nrs->writeToFile(
+        "ul", time, nrs->meshV, {{"velocity", liquidVelocity}});
+    nrs->copyToNek(time, tstep);
+    nek::userchk();
+  }
+  if (tstep > 0) {
+    bubbleColumnVaidheeswaran2017::writeValidationChecks(time, tstep);
+  }
+}
