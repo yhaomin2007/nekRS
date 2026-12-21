@@ -170,6 +170,25 @@ void UDF_Setup0(MPI_Comm, setupAide &)
                  && (p.virtualMassEnabled == 0.0 || p.virtualMassEnabled == 1.0)),
              platform->comm.mpiComm(), EXIT_FAILURE,
              "%s", "Analytical VM requires positive finite densities, nonnegative Cvm and enabled=0/1.\n");
+  platform->par->extract("casedata", "vremandiffusionenabled", p.vremanDiffusionEnabled);
+  platform->par->extract("casedata", "vremancoefficient", p.vremanCoefficient);
+  platform->par->extract("casedata", "vremanmomentumcorrectionenabled", p.vremanMomentumCorrectionEnabled);
+  nekrsCheck((p.vremanDiffusionEnabled != 0 && p.vremanDiffusionEnabled != 1)
+             || (p.vremanMomentumCorrectionEnabled != 0 && p.vremanMomentumCorrectionEnabled != 1)
+             || !std::isfinite(p.vremanCoefficient) || p.vremanCoefficient < 0.0,
+             platform->comm.mpiComm(), EXIT_FAILURE,
+             "%s", "Vreman AV requires enabled/correction=0/1 and finite coefficient >= 0.\n");
+  // The analytical tangent below assumes the unmodified phase drag law.
+  // Reject incompatible controls instead of regularizing a zero tangent.
+  const dfloat g2 = p.gravity[0]*p.gravity[0]+p.gravity[1]*p.gravity[1]+p.gravity[2]*p.gravity[2];
+  nekrsCheck(p.vremanDiffusionEnabled &&
+             (p.dragEnabled != 1.0 || p.mixtureDragEnabled != 1.0
+              || p.dragAlphaCutoff != 0.0 || p.dragSlipLimitEnabled != 0.0
+              || p.mixtureDragRampEnabled != 0.0 || p.subtractAlphaDiffusion != 0.0
+              || (p.dragModel == 1 && (!std::isfinite(g2) || g2 <= 0.0))),
+             platform->comm.mpiComm(), EXIT_FAILURE,
+             "%s", "Vreman AV requires unmodified drag in both equations, no alpha diffusion subtraction, "
+                   "and positive gravity for Ishii-Chawla.\n");
   platform->par->extract("casedata", "stabilitymonitorenabled", p.stabilityMonitorEnabled);
   platform->par->extract("casedata", "stabilitymonitorinterval", p.stabilityMonitorInterval);
   platform->par->extract(
@@ -222,6 +241,9 @@ void UDF_Setup()
            p.alphaInlet*p.ugInlet*0.0003/0.002, p.dragModel,
            p.interfacialPressureEnabled, p.interfacialPressureCoefficient,
            p.bubbleCollisionEnabled, p.bubbleCollisionCoefficient);
+  if (platform->comm.mpiRank() == 0)
+    printf("Vreman AV: enabled=%d Ceta=%g momentumCorrection=%d; implicit alpha diffusion, lagged phase sources\n",
+           p.vremanDiffusionEnabled, p.vremanCoefficient, p.vremanMomentumCorrectionEnabled);
   bubbleColumnVaidheeswaran2017::initializeHistory();
   nrs->userSource = &bubbleColumnVaidheeswaran2017::addExplicitSources;
   if (platform->comm.mpiRank() == 0)

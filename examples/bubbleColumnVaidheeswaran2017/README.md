@@ -194,3 +194,112 @@ Ishii–Chawla drag, padded offsets, dilute limit and GLL inlet normalization.
 Full UDF/OCCA compilation, MPI/GPU case startup and quantitative comparison
 with the paper require the actual NekRS v26 installation; no full
 simulation has been run here.
+
+## Optional Vreman (2011) artificial diffusion
+
+Reference: A.W. Vreman, *Stabilization of the Eulerian model for
+incompressible multiphase flow by artificial diffusion*, JCP 230 (2011)
+1639–1651, [DOI:10.1016/j.jcp.2010.11.025](https://doi.org/10.1016/j.jcp.2010.11.025),
+Eqs. (4), (5), (12), (23), (53), (70). This is a numerical regularization,
+not turbulent dispersion or a physical collision closure.
+
+For an initial paired experiment keep all current physics, inlet conditions,
+mesh, dt, and scalar diffusion coefficients unchanged, then change only:
+
+    [CASEDATA]
+    vremanDiffusionEnabled = 1
+    vremanCoefficient = 0.1
+    vremanMomentumCorrectionEnabled = 1
+
+(The keys already exist in the supplied par; edit them in place.) The default
+is OFF to preserve previous solutions. Try Ceta=0.3 and 1.0 separately if the
+neck instability persists; do not assume larger is better. The paper reports
+that Ceta=0.1 stabilizes short waves but allows long waves in its example,
+whereas Ceta=1 meets the uniform-flow theoretical bound. Those results do
+not guarantee stability in this case. Keep the same IP/collision switches
+for each comparison. Compare the onset time, plume neck, alpha extrema,
+gas and volume CFL, clipping history and large-scale unsteadiness. The
+monitor prints the maximum and volume mean of the *lagged added* eta
+in m²/s. For a pure Vreman sensitivity study, subsequently reduce the
+baseline alpha diffusion to a small positive value (e.g. 1e-8); avoid a
+degenerate zero startup coefficient in the native Helmholtz solver.
+
+### Mapping the drag coefficient
+
+Let a=alpha, b=1-a, w=UG-UL, U=|w|, rhoM=b*rhoL+a*rhoG.
+The existing gas drag force density is Fg=-a*Ki*w, with Ki=3*muL*CD*Re/(4*d^2).
+Vreman uses Fg=-a*b*gamma*w, hence gamma=Ki/b and
+hatGamma=(Ki+U*dKi/dU)/b at fixed a. His diffusivity is
+
+    eta = Ceta*a*b*rhoM*U^2/hatGamma
+        = Ceta*a*b^2*rhoM*U^2/(Ki+U*dKi/dU).
+
+For Ishii–Chawla CD is independent of U at fixed a so the denominator is
+2*Ki (analytically cancel U, set eta=0 at rest); for Schiller–Naumann
+the tangent uses 24*(1+0.15*1.687*Re^0.687) or 0.88*Re times
+3*muL/(4*d^2). The latter uses the local branch derivative; the original
+piecewise drag law is unchanged. Both models make eta vanish at pure phase
+endpoints. The usual alphaFloor guards b denominators.
+
+Requires unmodified enabled gas and mixture drag (no cutoff, ramp, or slip
+limiter) and subtractAlphaDiffusion=0. Ishii–Chawla requires nonzero gravity.
+The coefficient is refreshed in the source callback from the same lagged
+alpha, UG, UL as the other nonlinear terms. Alpha's native implicit
+scalar coefficient becomes baseline diffusion (including existing outlet
+ramp) + eta. Repeated property callbacks restore the baseline then re-add
+the frozen eta; it is not accumulated or recomputed mid-step. No core
+changes, no added Laplacian viscosity in UG or UM, no change to pressure
+mobility or div(UM)=0.
+
+### Consistent momentum contribution and VM extension
+
+Write J=eta*grad(a), so the gas phase has a diffusive volume flux -J and
+the liquid has +J. Their sum vanishes. Vreman's conservative phase-momentum
+fluxes on the RHS are rhoG*UG tensor J and -rhoL*UL tensor J. Subtracting
+the continuity terms gives the additional primitive forces per unit
+phase volume:
+
+    fg = rhoG*eta/a * (grad(a) dot grad) UG
+    fl = -rhoL*eta/b * (grad(a) dot grad) UL
+
+The code uses the existing alphaFloor in the phase-volume denominators.
+The uncoupled primitive accelerations are ag0=fg/rhoG, al0=fl/rhoL. With
+VM on, apply the case's existing phase force inversion (C=Cvm,
+Q=b*rhoG+C*rhoM, with b floored only where the existing formulas do):
+
+    ag = ((b+C*a)*fg+C*b*fl)/Q
+    al = (C*a*fg+b*(rhoG/rhoL+C)*fl)/Q
+
+The additional gas velocity source is ag. The UM source must also account
+for the changing volume fractions in its time derivative. In continuum
+notation the source is
+
+    a*ag + b*al + w*div(J)
+      = div(w tensor J) + a*(ag-ag0) + b*(al-al0).
+
+This last expression is implemented with assembled strong SEM row-wise
+divergences of the product flux and explicit phase acceleration changes.
+With VM off the volume-momentum correction is exactly the conservative
+added flux divergence rather than a discrete product rule. With VM on
+this is an extension of Vreman's model using the case's physical
+material-acceleration coupling, not a formulation proven stable in that
+paper. The phase-volume sum remains unchanged. It does not prove discrete
+energy or momentum conservation for the existing segregated, lagged SEM
+scheme. The corrections apply to the *added eta* only, not the separate
+baseline numerical diffusion. Alpha-only comparison is possible using
+vremanMomentumCorrectionEnabled=0, but is not Vreman's consistent coupled
+form. Existing scalar clipping and explicit physical-force splitting remain.
+
+The conservation CSV now includes the paired phase-volume diffusive flux in
+total mass flux, i.e. rhoL*UM+(rhoG-rhoL)*(a*UG-Dtotal*grad(a)), even
+when Vreman AV is disabled. This corrects a prior diagnostic omission;
+it changes no solved field in disabled mode.
+
+    python3 tests/vreman_artificial_diffusion.py
+
+The standalone regression compiles the actual OKL kernels as serial C++
+and verifies drag tangents numerically, phase momentum fluxes, independent
+dimensional VM matrix solutions, zero-VM limit, rest, pure phase endpoints,
+and padded arrays. It does not run native MPI/GPU NekRS or verify stability
+of the actual plume. The new coefficients and sources still require a
+full NekRS v26 case run.

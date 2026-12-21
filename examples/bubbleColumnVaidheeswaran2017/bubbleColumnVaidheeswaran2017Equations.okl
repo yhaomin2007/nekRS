@@ -535,3 +535,104 @@
     }
   }
 }
+
+
+// Vreman (JCP 230, 1639-1651, 2011), Eq. (70).
+// The parent drag force is -a*Ki*(UG-UL), whereas Vreman writes
+// -a*b*gamma*(UG-UL). Thus gamma=Ki/b and hatGamma=(Ki+Ur*dKi/dUr)/b.
+// Evaluate the tangent at fixed alpha, using the same unsaturated drag law.
+@kernel void buildVremanDiffusivity(const dlong N, const dlong offset,
+    const dfloat rhoL, const dfloat rhoG, const dfloat muL,
+    const dfloat diameter, const dfloat sigma, const dfloat gravityMagnitude,
+    const int dragModel, const dfloat alphaFloor, const dfloat coefficient,
+    @ restrict const dfloat *alpha, @ restrict const dfloat *ug,
+    @ restrict const dfloat *ul, @ restrict dfloat *eta)
+{
+  for (dlong n=0; n<N; ++n; @tile(p_blockSize, @outer, @inner)) {
+    const dfloat a = alpha[n] < 0.0 ? 0.0 : (alpha[n] > 1.0 ? 1.0 : alpha[n]);
+    const dfloat b = 1.0-a;
+    const dfloat bs = b > alphaFloor ? b : alphaFloor;
+    const dfloat wx = ug[n]-ul[n];
+    const dfloat wy = ug[n+offset]-ul[n+offset];
+    const dfloat wz = ug[n+2*offset]-ul[n+2*offset];
+    const dfloat w2 = wx*wx+wy*wy+wz*wz;
+    const dfloat w = sqrt(w2);
+    const dfloat rhoM = b*rhoL+a*rhoG;
+    eta[n] = 0.0;
+    if (a > 0.0 && b > 0.0 && w > 0.0 && coefficient > 0.0) {
+      if (dragModel == 1) {
+        // Ishii-Chawla: CD is independent of slip at fixed alpha.
+        // Cancel one power of w analytically to avoid 0/0 at rest.
+        const dfloat f = pow(bs, 1.5);
+        const dfloat ratio = (1.0+17.67*pow(f,6.0/7.0))/(18.67*f);
+        const dfloat Cd = (2.0/3.0)*diameter*
+            sqrt(gravityMagnitude*(rhoL-rhoG)/sigma)*ratio*ratio;
+        eta[n] = coefficient*a*b*b*rhoM*2.0*diameter*w/(3.0*Cd*rhoL);
+      } else {
+        const dfloat Re = rhoL*diameter*w/muL;
+        const dfloat tangentCdRe = Re < 1000.0
+            ? 24.0*(1.0+0.15*1.687*pow(Re,0.687))
+            : 0.88*Re;
+        const dfloat tangentKi = 0.75*tangentCdRe*muL/(diameter*diameter);
+        eta[n] = coefficient*a*b*b*rhoM*w2/tangentKi;
+      }
+    }
+  }
+}
+
+// J=eta*grad(alpha), i.e. the added RHS diffusion flux, opposite
+// to the gas mass transport flux. The volume-momentum flux on the RHS
+// is (UG-UL) tensor J for the uncoupled phase equations.
+@kernel void buildVremanMomentumFlux(const dlong N, const dlong offset,
+    @ restrict const dfloat *eta, @ restrict const dfloat *gradAlpha,
+    @ restrict const dfloat *ug, @ restrict const dfloat *ul,
+    @ restrict dfloat *flux)
+{
+  for (dlong n=0; n<N; ++n; @tile(p_blockSize, @outer, @inner)) {
+    for (int i=0; i<3; ++i) {
+      const dfloat w = ug[n+i*offset]-ul[n+i*offset];
+      for (int j=0; j<3; ++j)
+        flux[n+(3*i+j)*offset] = w*eta[n]*gradAlpha[n+j*offset];
+    }
+  }
+}
+
+// Vreman Eq. (12) phase velocity sources, treated as phase force loads
+// before the parent's analytical virtual-mass inversion.
+// The conservative uncoupled UM contribution is div((UG-UL) tensor J).
+// Add ONLY the VM change to the volume-weighted phase accelerations to it,
+// avoiding omission or double-counting of the slip*div(J) storage term.
+@kernel void addVremanMomentumSources(const dlong N, const dlong offset,
+    const dfloat rhoL, const dfloat rhoG, const dfloat alphaFloor, const dfloat C,
+    @ restrict const dfloat *alpha, @ restrict const dfloat *eta,
+    @ restrict const dfloat *gradAlpha, @ restrict const dfloat *gradUg,
+    @ restrict const dfloat *gradUl, @ restrict const dfloat *divFlux,
+    @ restrict dfloat *ugSource, @ restrict dfloat *mixtureSource)
+{
+  for (dlong n=0; n<N; ++n; @tile(p_blockSize, @outer, @inner)) {
+    const dfloat a = alpha[n] < 0.0 ? 0.0 : (alpha[n] > 1.0 ? 1.0 : alpha[n]);
+    const dfloat b = 1.0-a;
+    const dfloat as = a > alphaFloor ? a : alphaFloor;
+    const dfloat bs = b > alphaFloor ? b : alphaFloor;
+    const dfloat Q = bs*rhoG+C*(b*rhoL+a*rhoG);
+    for (int i=0; i<3; ++i) {
+      const dlong id=n+i*offset;
+      dfloat dotG=0.0, dotL=0.0;
+      for (int j=0; j<3; ++j) {
+        dotG += gradAlpha[n+j*offset]*gradUg[n+(3*i+j)*offset];
+        dotL += gradAlpha[n+j*offset]*gradUl[n+(3*i+j)*offset];
+      }
+      const dfloat ag0=eta[n]*dotG/as;
+      const dfloat al0=-eta[n]*dotL/bs;
+      // Exact no-VM branch also avoids roundoff in the VM increment.
+      dfloat ag=ag0, al=al0;
+      if (C != 0.0) {
+        const dfloat fg=rhoG*ag0, fl=rhoL*al0;
+        ag=((bs+C*a)*fg+C*b*fl)/Q;
+        al=(C*a*fg+bs*(rhoG/rhoL+C)*fl)/Q;
+      }
+      ugSource[id] += ag;
+      mixtureSource[id] += divFlux[id]+a*(ag-ag0)+b*(al-al0);
+    }
+  }
+}

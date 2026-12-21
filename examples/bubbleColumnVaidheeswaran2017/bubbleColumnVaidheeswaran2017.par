@@ -99,6 +99,14 @@ alphaFloor = 1e-6
 alphaClipEnabled = 1.0
 alphaMinimum = 0.0
 alphaMaximum = 1.0
+# Vreman (2011), Eq. (70), adaptive artificial volume-fraction diffusivity.
+# Enable explicitly for the test; Ceta=0.1 targets short-wave regularization.
+# Native alpha diffusionCoeff is retained as a separate numerical baseline.
+vremanDiffusionEnabled = 0
+vremanCoefficient = 0.1
+# 1: accompanying gas and volume-momentum corrections (including VM).
+# 0: alpha-only diagnostic comparison, not the consistent Vreman formulation.
+vremanMomentumCorrectionEnabled = 1
 subtractAlphaDiffusion = 0.0
 subtractUgxDiffusion = 0.0
 subtractUgyDiffusion = 0.0

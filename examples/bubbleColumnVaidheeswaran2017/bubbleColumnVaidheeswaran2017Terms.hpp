@@ -38,6 +38,9 @@ struct Parameters {
   dfloat alphaExplicitFilterStrength = 0.0;
   dfloat alphaMinimum;
   dfloat alphaMaximum;
+  int vremanDiffusionEnabled = 0;
+  dfloat vremanCoefficient = 0.1;
+  int vremanMomentumCorrectionEnabled = 1;
   dfloat subtractAlphaDiffusion;
   dfloat subtractUgDiffusion[3];
   dfloat zRampBottom;
@@ -105,6 +108,10 @@ static int pressureGradientFilterStep = -1;
 static deviceMemory<dfloat> o_rhoM;
 static deviceMemory<dfloat> o_rhoPressure, o_gasPressureMobility;
 static deviceMemory<dfloat> o_muM;
+static deviceMemory<dfloat> o_vremanDiffusivity, o_vremanGradAlpha;
+static deviceMemory<dfloat> o_vremanMomentumFlux, o_vremanDivMomentumFlux;
+static occa::kernel buildVremanDiffusivityKernel, buildVremanMomentumFluxKernel;
+static occa::kernel addVremanMomentumSourcesKernel;
 static deviceMemory<dfloat> o_alphaDiffusionDivergence;
 static deviceMemory<dfloat> o_ugDiffusionDivergence;
 static deviceMemory<dfloat> o_scalarDiffusionBase;
@@ -216,6 +223,9 @@ inline void registerKernels(deviceKernelProperties &kernelInfo)
     buildSlipSquaredKernel = platform->kernelRequests.load(request, "buildSlipSquared");
     addShortWaveSourcesKernel = platform->kernelRequests.load(request, "addShortWaveSources");
     buildMixtureForceKernel = platform->kernelRequests.load(request, "buildMixtureForce");
+    buildVremanDiffusivityKernel = platform->kernelRequests.load(request, "buildVremanDiffusivity");
+    buildVremanMomentumFluxKernel = platform->kernelRequests.load(request, "buildVremanMomentumFlux");
+    addVremanMomentumSourcesKernel = platform->kernelRequests.load(request, "addVremanMomentumSources");
     buildGasPressureAccelerationMonitorKernel =
         platform->kernelRequests.load(request, "buildGasPressureAccelerationMonitor");
     buildGasFluxConsistencyMonitorKernel =
@@ -387,6 +397,15 @@ inline void allocate()
   o_muM.resize(offset);
   o_alphaDiffusionDivergence.resize(offset);
   o_ugDiffusionDivergence.resize(3 * offset);
+  if (p.vremanDiffusionEnabled) {
+    o_vremanDiffusivity.resize(offset);
+    platform->linAlg->fill(offset, 0.0, o_vremanDiffusivity);
+    if (p.vremanMomentumCorrectionEnabled) {
+      o_vremanGradAlpha.resize(3 * offset);
+      o_vremanMomentumFlux.resize(9 * offset);
+      o_vremanDivMomentumFlux.resize(3 * offset);
+    }
+  }
   o_scalarDiffusionBase.resize(4 * offset);
   o_outletRampFactor.resize(offset);
   o_driftStress.resize(9 * offset);
@@ -514,7 +533,7 @@ inline void prepareGasAdvection()
   o_gasAdvector.copyFrom(o_ug, 3 * offset);
 }
 
-inline void evaluatePointwiseTerms()
+inline void evaluatePointwiseTerms(bool refreshVreman = false)
 {
   auto mesh = nrs->meshV;
   const dlong offset = nrs->fieldOffset;
@@ -671,6 +690,36 @@ inline void evaluatePointwiseTerms()
         mesh->Nlocal, 1.0, o_outletRampFactor, diffusion);
   }
 
+  // Lag eta at the scalar source assembly, and retain that same field
+  // through the scalar solve, later property callbacks and diagnostics.
+  // Native alpha Helmholtz applies div((Dbase+eta)*grad(alpha)) implicitly.
+  if (p.vremanDiffusionEnabled) {
+    if (refreshVreman) {
+      const dfloat g = std::sqrt(p.gravity[0]*p.gravity[0] +
+                                p.gravity[1]*p.gravity[1] +
+                                p.gravity[2]*p.gravity[2]);
+      buildVremanDiffusivityKernel(mesh->Nlocal, offset, p.rhoLiquid, p.rhoGas,
+          p.muLiquid, p.bubbleDiameter, p.surfaceTension, g, p.dragModel,
+          p.alphaFloor, p.vremanCoefficient, alpha, o_ug, o_ul, o_vremanDiffusivity);
+      if (p.vremanMomentumCorrectionEnabled) {
+        opSEM::strongGrad(mesh, offset, alpha, o_vremanGradAlpha);
+        buildVremanMomentumFluxKernel(mesh->Nlocal, offset, o_vremanDiffusivity,
+            o_vremanGradAlpha, o_ug, o_ul, o_vremanMomentumFlux);
+        for (int i=0; i<3; ++i) {
+          auto row = o_vremanMomentumFlux.slice(3*i*offset, 3*offset);
+          auto div = o_vremanDivMomentumFlux.slice(i*offset, offset);
+          opSEM::strongDivergence(mesh, offset, row, div);
+        }
+        addVremanMomentumSourcesKernel(mesh->Nlocal, offset, p.rhoLiquid, p.rhoGas,
+            p.alphaFloor, p.virtualMassEnabled*p.virtualMassCoefficient, alpha,
+            o_vremanDiffusivity, o_vremanGradAlpha, o_gradUg, o_gradUl,
+            o_vremanDivMomentumFlux, o_ugSource, o_mixtureInterphaseAcceleration);
+      }
+    }
+    auto diffusion = nrs->scalar->o_diffusionCoeff("alpha");
+    platform->linAlg->axpby(mesh->Nlocal, 1.0, o_vremanDiffusivity, 1.0, diffusion);
+  }
+
   buildMixtureStressCorrectionKernel(mesh->Nlocal, offset,
       p.rhoLiquid, p.rhoGas, p.muLiquid, p.muGas,
       alpha, o_rhoPressure, o_gradUl, o_gradUg,
@@ -781,7 +830,7 @@ inline void initializeHistory()
   nrs->scalar->o_coeffEXT = o_scalarCoeffEXT;
   prepareGasAdvection();
 
-  evaluatePointwiseTerms();
+  evaluatePointwiseTerms(true);
 }
 
 inline void postProcessGasVelocity()
@@ -1037,7 +1086,7 @@ inline void freezeDragHistory()
 inline void addExplicitSources(double)
 {
   prepareGasAdvection();
-  evaluatePointwiseTerms();
+  evaluatePointwiseTerms(true);
   subtractScalarDiffusion();
   evaluateMixtureForce();
   rampMixtureDrag(nrs->tstep);
@@ -1228,7 +1277,8 @@ inline ValidationState computeValidationState(int tstep)
       offset, o_allBoundaryIDs, o_validationGasDiffusiveFlux);
 
   // rho_l*(1-alpha)*u_l + rho_g*alpha*u_g
-  // = rho_l*u_v + (rho_g-rho_l)*q_g.
+  // = rho_l*u_v + (rho_g-rho_l)*q_g. Include the equal and opposite
+  // phase-volume diffusive fluxes in the total MASS flux as well.
   for (int i = 0; i < 3; ++i) {
     auto massFlux = o_validationMassFlux.slice(i * offset, offset);
     massFlux.copyFrom(nrs->fluid->o_U, Nlocal, 0, i * offset);
@@ -1240,6 +1290,8 @@ inline ValidationState computeValidationState(int tstep)
                             massFlux,
                             i * offset,
                             0);
+    platform->linAlg->axpby(Nlocal, p.rhoGas - p.rhoLiquid,
+        o_validationGasDiffusiveFlux, 1.0, massFlux, i * offset, 0);
   }
   state.totalMassFluxInlet = nrs->meshV->surfaceAreaNormalMultiplyVectorIntegrate(
       offset, o_inletBoundaryID, o_validationMassFlux);
@@ -1572,6 +1624,14 @@ inline void printStabilityMonitors(double time, int tstep)
   vectorMagnitudeKernel(Nlocal, 3, offset, o_ug, o_monitorMagnitude);
   const dfloat maxUg = platform->linAlg->max(Nlocal, o_monitorMagnitude, comm);
   const dfloat gasCfl = computeGasCfl();
+  if (p.vremanDiffusionEnabled) {
+    const dfloat etaMax = platform->linAlg->max(Nlocal, o_vremanDiffusivity, comm);
+    const dfloat etaMean = platform->linAlg->innerProd(
+        Nlocal, nrs->meshV->o_LMM, o_vremanDiffusivity, comm) / nrs->meshV->volume;
+    if (platform->comm.mpiRank() == 0)
+      printf("Vreman AV step=%d time=%.8e maxEta=%.8e meanEta=%.8e m^2/s (lagged alpha solve)\n",
+             tstep, time, etaMax, etaMean);
+  }
 
   vectorMagnitudeKernel(
       Nlocal, 9, offset, o_driftStress, o_monitorMagnitude);
