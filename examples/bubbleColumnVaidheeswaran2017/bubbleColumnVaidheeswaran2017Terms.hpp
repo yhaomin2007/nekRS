@@ -7,7 +7,6 @@
 #include <vector>
 
 #include "opSEM.hpp"
-#include "explicitFilter.hpp"
 
 namespace bubbleColumnVaidheeswaran2017
 {
@@ -34,16 +33,6 @@ struct Parameters {
   dfloat gravity[3];
   dfloat alphaFloor;
   dfloat alphaClippingEnabled;
-  int alphaExplicitFilterModes = 1;
-  dfloat alphaExplicitFilterStrength = 0.0;
-  int gasVelocityExplicitFilterModes = 1;
-  dfloat gasVelocityExplicitFilterStrength = 0.0;
-  int volumeVelocityExplicitFilterModes = 1;
-  dfloat volumeVelocityExplicitFilterStrength = 0.0;
-  int pressureExplicitFilterModes = 1;
-  dfloat pressureExplicitFilterStrength = 0.0;
-  // 0: filter only the lagged pressure supplied to UG, 1: filter stored P.
-  int pressureExplicitFilterMode = 0;
   dfloat alphaMinimum;
   dfloat alphaMaximum;
   int vremanDiffusionEnabled = 0;
@@ -65,8 +54,6 @@ struct Parameters {
   dfloat gasPressureEnabled;
   int gasPressureInletMaskEnabled = 0;
   int gasPressureGradientMethod = 0;
-  dfloat gasPressureGradientFilterEnabled = 0.0;
-  dfloat gasPressureGradientFilterWeight = 0.2;
   dfloat dragEnabled;
   dfloat mixtureDragRampEnabled = 0.0;
   int mixtureDragRampStartStep = 0;
@@ -107,14 +94,10 @@ static deviceMemory<dfloat> o_qg;
 static deviceMemory<dfloat> o_gradUg;
 static deviceMemory<dfloat> o_gradP;
 static deviceMemory<dfloat> o_gradPStrong, o_gradPWeak;
-static deviceMemory<dfloat> o_filteredPressure, o_volumeFilterScratch;
-static int lastPressureFilterStep = -1;
 static deviceMemory<dfloat> o_gasPressureInletMask, o_inletVelocityWeight;
 static deviceMemory<dfloat> o_boundaryVelocityWeight;
 static deviceMemory<dfloat> o_slipSquared, o_gradSlipSquared, o_gradAlphaIP;
 static occa::kernel buildSlipSquaredKernel, addShortWaveSourcesKernel;
-static bool pressureGradientFilterInitialized = false;
-static int pressureGradientFilterStep = -1;
 static deviceMemory<dfloat> o_rhoM;
 static deviceMemory<dfloat> o_rhoPressure, o_gasPressureMobility;
 static deviceMemory<dfloat> o_muM;
@@ -166,8 +149,6 @@ static dfloat validationPreviousGasBoundaryFlux = 0.0;
 static dfloat validationPreviousMassBoundaryFlux = 0.0;
 static dfloat cumulativeGasBoundaryIntegral = 0.0;
 static dfloat cumulativeMassBoundaryIntegral = 0.0;
-static dfloat alphaFilterDeltaVolume = 0.0;
-static dfloat cumulativeAlphaFilterDeltaVolume = 0.0;
 static dfloat alphaClipDeltaVolume = 0.0;
 static dfloat cumulativeAlphaClipDeltaVolume = 0.0;
 static dfloat qgMaskDeltaIntegral[3] = {0.0, 0.0, 0.0};
@@ -190,7 +171,6 @@ static occa::kernel buildOutletRampFactorKernel;
 
 inline void registerKernels(deviceKernelProperties &kernelInfo)
 {
-  userExplicitFilter::registerKernels(kernelInfo);
   {
     auto cubInfo = kernelInfo;
     int cubN = 0;
@@ -260,25 +240,6 @@ inline void allocate()
                  || p.gasPressureGradientMethod < 0 || p.gasPressureGradientMethod > 1,
              platform->comm.mpiComm(), EXIT_FAILURE,
              "%s", "Gas pressure mask/gradient method must be 0 or 1.\n");
-  nekrsCheck(!std::isfinite(p.gasPressureGradientFilterWeight)
-                 || p.gasPressureGradientFilterWeight <= 0 || p.gasPressureGradientFilterWeight > 1,
-             platform->comm.mpiComm(), EXIT_FAILURE,
-             "%s", "Gas pressure gradient filter weight must be in (0,1].\n");
-  const int filterModes[] = {p.alphaExplicitFilterModes, p.gasVelocityExplicitFilterModes,
-      p.volumeVelocityExplicitFilterModes, p.pressureExplicitFilterModes};
-  const dfloat filterStrengths[] = {p.alphaExplicitFilterStrength, p.gasVelocityExplicitFilterStrength,
-      p.volumeVelocityExplicitFilterStrength, p.pressureExplicitFilterStrength};
-  const char *filterNames[] = {"alpha", "UG", "UM", "pressure"};
-  for (int k=0; k<4; ++k) {
-    nekrsCheck(filterModes[k] < 1 || filterModes[k] > nrs->meshV->N - 1
-                   || !std::isfinite(filterStrengths[k])
-                   || filterStrengths[k] < 0.0 || filterStrengths[k] > 1.0,
-               platform->comm.mpiComm(), EXIT_FAILURE,
-               "%s filter requires modes in [1,N-1] and strength in [0,1].\n", filterNames[k]);
-  }
-  nekrsCheck(p.pressureExplicitFilterMode != 0 && p.pressureExplicitFilterMode != 1,
-             platform->comm.mpiComm(), EXIT_FAILURE,
-             "%s", "pressureExplicitFilterMode must be 0 (gas forcing) or 1 (stored pressure).\n");
   const dlong cubOffset = nrs->meshV->Nelements * nrs->meshV->cubNp;
   o_gasTransportFields.resize(4 * offset);
   o_gasTransport.resize(4 * offset);
@@ -411,8 +372,6 @@ inline void allocate()
   }
   o_gradPStrong.resize(3 * offset);
   o_gradPWeak.resize(3 * offset);
-  if (p.pressureExplicitFilterStrength > 0.0) o_filteredPressure.resize(offset);
-  if (p.volumeVelocityExplicitFilterStrength > 0.0) o_volumeFilterScratch.resize(offset);
   o_rhoM.resize(offset);
   o_rhoPressure.resize(offset);
   o_gasPressureMobility.resize(offset);
@@ -555,36 +514,6 @@ inline void prepareGasAdvection()
   o_gasAdvector.copyFrom(o_ug, 3 * offset);
 }
 
-inline void assembleNodalField(deviceMemory<dfloat>& field);
-
-// Recover one CG value at each shared node and preserve the exact Dirichlet
-// pressure values from the native solution. No velocity BCs are changed.
-inline void prepareFilteredPressure()
-{
-  auto mesh = nrs->meshV;
-  o_filteredPressure.copyFrom(nrs->fluid->o_solution("pressure"), mesh->Nlocal);
-  userExplicitFilter::explicitFilterApply("pressure", mesh,
-      p.pressureExplicitFilterModes, p.pressureExplicitFilterStrength, o_filteredPressure);
-  assembleNodalField(o_filteredPressure);
-  auto solver = nrs->fluid->ellipticSolverP;
-  if (solver && solver->Nmasked()) {
-    launchKernel("core-maskCopy", solver->Nmasked(), 0, 0,
-                 solver->o_maskIds(), nrs->fluid->o_P, o_filteredPressure);
-  }
-}
-
-inline void filterCompletedPressure(int tstep)
-{
-  if (p.pressureExplicitFilterStrength == 0.0 || p.pressureExplicitFilterMode != 1
-      || tstep <= 0 || !nrs->timeStepConverged || tstep == lastPressureFilterStep) return;
-  prepareFilteredPressure();
-  // Only current P, never the padded/historical pressure fields. The next
-  // timestep solves its pressure equation again using this regularized field.
-  auto pressure = nrs->fluid->o_solution("pressure");
-  pressure.copyFrom(o_filteredPressure, nrs->meshV->Nlocal);
-  lastPressureFilterStep = tstep;
-}
-
 inline void evaluatePointwiseTerms(bool refreshVreman = false)
 {
   auto mesh = nrs->meshV;
@@ -609,15 +538,7 @@ inline void evaluatePointwiseTerms(bool refreshVreman = false)
   // pressure field so they can be compared directly.
   //
   // Strong: assembled pointwise grad(p), as used previously in this case.
-  // Mode 0 leaves native pressure untouched while regularizing the lagged
-  // pressure forcing of UG. Mode 1 already filtered the stored P once after
-  // the preceding completed fluid solve; do not apply a second filter here.
-  occa::memory pressureForGas = nrs->fluid->o_P;
-  if (p.pressureExplicitFilterStrength > 0.0 && p.pressureExplicitFilterMode == 0) {
-    prepareFilteredPressure();
-    pressureForGas = static_cast<occa::memory>(o_filteredPressure);
-  }
-  opSEM::strongGrad(mesh, offset, pressureForGas, o_gradPStrong);
+  opSEM::strongGrad(mesh, offset, nrs->fluid->o_P, o_gradPStrong);
   //
   // Weak: reproduce the volume weak-gradient operator used by the native
   // NekRS velocity RHS. core-wGradientVolumeHex3D returns the element weak
@@ -631,7 +552,7 @@ inline void evaluatePointwiseTerms(bool refreshVreman = false)
                mesh->o_vgeo,
                mesh->o_D,
                offset,
-               pressureForGas,
+               nrs->fluid->o_P,
                o_gradPWeak);
   oogs::startFinish(
       o_gradPWeak, mesh->dim, offset, ogsDfloat, ogsAdd, mesh->oogs);
@@ -641,31 +562,7 @@ inline void evaluatePointwiseTerms(bool refreshVreman = false)
   const auto &o_selectedGradP =
       (p.gasPressureGradientMethod == 1) ? o_gradPWeak : o_gradPStrong;
 
-  if (p.gasPressureGradientFilterEnabled == 0.0) {
-    o_gradP.copyFrom(o_selectedGradP, 3 * offset);
-  } else {
-    // At source assembly, o_P contains the pressure from the most recently
-    // completed physical step. Advance the exponential history only once per
-    // timestep because this routine can be called more than once in that step.
-    const int tstep = nrs->tstep;
-    if (!pressureGradientFilterInitialized) {
-      o_gradP.copyFrom(o_selectedGradP, 3 * offset);
-      pressureGradientFilterInitialized = true;
-      pressureGradientFilterStep = tstep;
-    } else if (tstep != pressureGradientFilterStep) {
-      for (int i = 0; i < 3; ++i) {
-        const auto laggedGradient =
-            o_selectedGradP.slice(i * offset, offset);
-        auto filteredGradient = o_gradP.slice(i * offset, offset);
-        platform->linAlg->axpby(mesh->Nlocal,
-                                p.gasPressureGradientFilterWeight,
-                                laggedGradient,
-                                1.0 - p.gasPressureGradientFilterWeight,
-                                filteredGradient);
-      }
-      pressureGradientFilterStep = tstep;
-    }
-  }
+  o_gradP.copyFrom(o_selectedGradP, 3 * offset);
 
   if (p.gasPressureInletMaskEnabled) {
     platform->linAlg->axmyMany(mesh->Nlocal, 3, offset, 0, 1.0,
@@ -941,92 +838,22 @@ inline void postProcessGasVelocity()
   cumulativeQgMaskDeltaMagnitudeIntegral += qgMaskDeltaMagnitudeIntegral;
 }
 
-inline void assembleNodalField(deviceMemory<dfloat>& o_divergence)
+inline void postProcessAlpha(double, int)
 {
-  auto mesh = nrs->meshV;
-  const dlong Nlocal = mesh->Nlocal;
-
-  // The completed divergence target may contain element-local contributions,
-  // particularly after modal filtering or when recovering scalar
-  // regularization. Convert it to one mass-weighted CG value at every shared
-  // node before supplying it to the pressure projection:
-  //   q_CG = M_L^{-1} Q^T M_e q_e.
-  platform->linAlg->axmy(Nlocal, 1.0, mesh->o_LMM, o_divergence);
-  oogs::startFinish(
-      o_divergence, 1, 0, ogsDfloat, ogsAdd, mesh->oogs);
-  platform->linAlg->axmy(Nlocal, 1.0, mesh->o_invLMM, o_divergence);
-}
-
-inline void postProcessAlpha(double time, int)
-{
+  // Native HPFRT acts in the scalar RHS before the solve. Retain only
+  // the pre-existing bounds clipping and its inventory diagnostic here.
+  alphaClipDeltaVolume = 0.0;
+  if (p.alphaClippingEnabled == 0.0) return;
   const dlong Nlocal = nrs->meshV->Nlocal;
   const MPI_Comm comm = platform->comm.mpiComm();
   auto alpha = nrs->scalar->o_solution("alpha");
-  alphaFilterDeltaVolume = 0.0;
-  alphaClipDeltaVolume = 0.0;
-  const bool filterAlpha = p.alphaExplicitFilterStrength > 0.0;
-  const bool filterGas = p.gasVelocityExplicitFilterStrength > 0.0;
-  if (!filterAlpha && !filterGas && p.alphaClippingEnabled == 0.0) return;
-  dfloat volumeBefore = platform->linAlg->innerProd(
+  const dfloat volumeBefore = platform->linAlg->innerProd(
       Nlocal, nrs->meshV->o_LMM, alpha, comm);
-  if (filterAlpha) {
-    userExplicitFilter::explicitFilterApply("alpha", nrs->meshV,
-        p.alphaExplicitFilterModes, p.alphaExplicitFilterStrength, alpha);
-    assembleNodalField(alpha);
-  }
-  if (filterGas) {
-    const char *names[] = {"ugx", "ugy", "ugz"};
-    for (const char *name : names) {
-      auto gas = nrs->scalar->o_solution(name);
-      // Same matrix for all three components, separate scalar views.
-      userExplicitFilter::explicitFilterApply("ug", nrs->meshV,
-          p.gasVelocityExplicitFilterModes, p.gasVelocityExplicitFilterStrength, gas);
-      assembleNodalField(gas);
-    }
-  }
-  // Reimpose all prescribed scalar BCs once, before alpha clipping and
-  // before properties/reconstruction/pressure projection.
-  if (filterAlpha || filterGas) nrs->scalar->applyDirichlet(time);
-  if (filterAlpha || filterGas) {
-    const dfloat volumeAfter = platform->linAlg->innerProd(
-        Nlocal, nrs->meshV->o_LMM, alpha, comm);
-    alphaFilterDeltaVolume = volumeAfter - volumeBefore;
-    cumulativeAlphaFilterDeltaVolume += alphaFilterDeltaVolume;
-    volumeBefore = volumeAfter;
-  }
-  if (p.alphaClippingEnabled != 0.0) {
-    clipAlphaKernel(Nlocal, p.alphaMinimum, p.alphaMaximum, alpha);
-    const dfloat volumeAfter = platform->linAlg->innerProd(
-        Nlocal, nrs->meshV->o_LMM, alpha, comm);
-    alphaClipDeltaVolume = volumeAfter - volumeBefore;
-    cumulativeAlphaClipDeltaVolume += alphaClipDeltaVolume;
-  }
-}
-
-// Filter UM via an explicit high-mode relaxation acceleration, rather than
-// overwriting the projected velocity. For BDF1/EXT1 this gives the same
-// per-step filter decrement in the absence of all other terms. The native
-// pressure/velocity solve still enforces its continuity and BC constraints.
-inline void addVolumeVelocityFilter()
-{
-  if (p.volumeVelocityExplicitFilterStrength == 0.0
-      || nrs->tstep <= 0 || !(nrs->dt[0] > 0.0) || !std::isfinite(nrs->dt[0])) return;
-  auto mesh = nrs->meshV;
-  const dlong Nlocal = mesh->Nlocal;
-  const dlong offset = nrs->fieldOffset;
-  const dfloat invDt = 1.0/nrs->dt[0];
-  for (int i=0; i<3; ++i) {
-    auto component = nrs->fluid->o_solution().slice(i*offset, offset);
-    auto source = o_mixtureForce.slice(i*offset, offset);
-    o_volumeFilterScratch.copyFrom(component, Nlocal);
-    userExplicitFilter::explicitFilterApply("um", mesh,
-        p.volumeVelocityExplicitFilterModes, p.volumeVelocityExplicitFilterStrength,
-        o_volumeFilterScratch);
-    assembleNodalField(o_volumeFilterScratch);
-    // Form the difference first to avoid cancellation against other sources.
-    platform->linAlg->axpby(Nlocal, -1.0, component, 1.0, o_volumeFilterScratch);
-    platform->linAlg->axpby(Nlocal, invDt, o_volumeFilterScratch, 1.0, source);
-  }
+  clipAlphaKernel(Nlocal, p.alphaMinimum, p.alphaMaximum, alpha);
+  const dfloat volumeAfter = platform->linAlg->innerProd(
+      Nlocal, nrs->meshV->o_LMM, alpha, comm);
+  alphaClipDeltaVolume = volumeAfter - volumeBefore;
+  cumulativeAlphaClipDeltaVolume += alphaClipDeltaVolume;
 }
 
 inline void clipVolumeVelocity()
@@ -1190,7 +1017,6 @@ inline void addExplicitSources(double)
   evaluatePointwiseTerms(true);
   subtractScalarDiffusion();
   evaluateMixtureForce();
-  addVolumeVelocityFilter();
   rampMixtureDrag(nrs->tstep);
   freezeDragHistory();
   captureAlphaAdvectionDiagnostics();
@@ -1439,7 +1265,6 @@ inline void writeValidationChecks(double time, int tstep)
     // this completed step, so cumulative postprocessing corrections begin
     // after the same baseline state.
     cumulativeAlphaClipDeltaVolume = 0.0;
-    cumulativeAlphaFilterDeltaVolume = 0.0;
     for (int i = 0; i < 3; ++i) {
       cumulativeQgMaskDeltaIntegral[i] = 0.0;
     }
@@ -1505,12 +1330,12 @@ inline void writeValidationChecks(double time, int tstep)
                                     - validationInitialGasVolume
                                     + cumulativeGasBoundaryIntegral;
   const dfloat gasCumulativeErrorCorrected =
-      gasCumulativeError - cumulativeAlphaClipDeltaVolume - cumulativeAlphaFilterDeltaVolume;
+      gasCumulativeError - cumulativeAlphaClipDeltaVolume;
   const dfloat massCumulativeError = state.totalMass
                                      - validationInitialTotalMass
                                      + cumulativeMassBoundaryIntegral;
   const dfloat massClipCorrection =
-      (p.rhoGas - p.rhoLiquid) * (cumulativeAlphaClipDeltaVolume + cumulativeAlphaFilterDeltaVolume);
+      (p.rhoGas - p.rhoLiquid) * cumulativeAlphaClipDeltaVolume;
   const dfloat massCumulativeErrorCorrected =
       massCumulativeError - massClipCorrection;
 
@@ -1541,8 +1366,8 @@ inline void writeValidationChecks(double time, int tstep)
                    << massResidual << ',' << massRelative << ','
                    << alphaClipDeltaVolume << ','
                    << cumulativeAlphaClipDeltaVolume << ','
-                   << alphaFilterDeltaVolume << ','
-                   << cumulativeAlphaFilterDeltaVolume << ','
+                   // Legacy CSV columns for removed post-solve modal filter.
+                   << 0.0 << ',' << 0.0 << ','
                    << qgMaskDeltaIntegral[0] << ','
                    << qgMaskDeltaIntegral[1] << ','
                    << qgMaskDeltaIntegral[2] << ','

@@ -81,15 +81,6 @@ void UDF_Setup0(MPI_Comm, setupAide &)
   // Retain the old spelling as an alias; the documented key takes precedence.
   platform->par->extract("casedata", "alphaclippenabled", p.alphaClippingEnabled);
   platform->par->extract("casedata", "alphaclipenabled", p.alphaClippingEnabled);
-  platform->par->extract("casedata", "alphaexplicitfiltermodes", p.alphaExplicitFilterModes);
-  platform->par->extract("casedata", "alphaexplicitfilterstrength", p.alphaExplicitFilterStrength);
-  platform->par->extract("casedata", "gasvelocityexplicitfiltermodes", p.gasVelocityExplicitFilterModes);
-  platform->par->extract("casedata", "gasvelocityexplicitfilterstrength", p.gasVelocityExplicitFilterStrength);
-  platform->par->extract("casedata", "volumevelocityexplicitfiltermodes", p.volumeVelocityExplicitFilterModes);
-  platform->par->extract("casedata", "volumevelocityexplicitfilterstrength", p.volumeVelocityExplicitFilterStrength);
-  platform->par->extract("casedata", "pressureexplicitfiltermodes", p.pressureExplicitFilterModes);
-  platform->par->extract("casedata", "pressureexplicitfilterstrength", p.pressureExplicitFilterStrength);
-  platform->par->extract("casedata", "pressureexplicitfiltermode", p.pressureExplicitFilterMode);
   platform->par->extract("casedata", "gasvelocitylowalphacutoffenabled", p.gasVelocityLowAlphaCutoffEnabled);
   platform->par->extract("casedata", "alphaminimum", p.alphaMinimum);
   platform->par->extract("casedata", "alphamaximum", p.alphaMaximum);
@@ -117,12 +108,6 @@ void UDF_Setup0(MPI_Comm, setupAide &)
   platform->par->extract("casedata", "gaspressureinletmaskenabled", p.gasPressureInletMaskEnabled);
   platform->par->extract(
       "casedata", "gaspressuregradientmethod", p.gasPressureGradientMethod);
-  platform->par->extract("casedata",
-                         "gaspressuregradientfilterenabled",
-                         p.gasPressureGradientFilterEnabled);
-  platform->par->extract("casedata",
-                         "gaspressuregradientfilterweight",
-                         p.gasPressureGradientFilterWeight);
   platform->par->extract("casedata", "dragenabled", p.dragEnabled);
   platform->par->extract("casedata", "mixturedragrampenabled", p.mixtureDragRampEnabled);
   platform->par->extract("casedata", "mixturedragrampstartstep", p.mixtureDragRampStartStep);
@@ -251,13 +236,6 @@ void UDF_Setup()
   if (platform->comm.mpiRank() == 0)
     printf("Vreman AV: enabled=%d Ceta=%g momentumCorrection=%d; implicit alpha diffusion, lagged phase sources\n",
            p.vremanDiffusionEnabled, p.vremanCoefficient, p.vremanMomentumCorrectionEnabled);
-  if (platform->comm.mpiRank() == 0)
-    printf("Modal filters: alpha=%g/%d UG=%g/%d UM=%g/%d pressure=%g/%d pressureMode=%d (strength/modes)\n",
-           p.alphaExplicitFilterStrength, p.alphaExplicitFilterModes,
-           p.gasVelocityExplicitFilterStrength, p.gasVelocityExplicitFilterModes,
-           p.volumeVelocityExplicitFilterStrength, p.volumeVelocityExplicitFilterModes,
-           p.pressureExplicitFilterStrength, p.pressureExplicitFilterModes,
-           p.pressureExplicitFilterMode);
   bubbleColumnVaidheeswaran2017::initializeHistory();
   nrs->userSource = &bubbleColumnVaidheeswaran2017::addExplicitSources;
   if (platform->comm.mpiRank() == 0)
@@ -284,9 +262,6 @@ void UDF_ExecuteStep(double time, int tstep)
   // the bounded volume velocity is used by diagnostics, output, and the next
   // timestep/CFL evaluation.
   bubbleColumnVaidheeswaran2017::clipVolumeVelocity();
-  // Optional stored-pressure filter, once after a completed projection.
-  // Mode 0 instead filters only the lagged pressure passed to UG.
-  bubbleColumnVaidheeswaran2017::filterCompletedPressure(tstep);
   if (tstep > 0) {
     bubbleColumnVaidheeswaran2017::printStabilityMonitors(time, tstep);
   }

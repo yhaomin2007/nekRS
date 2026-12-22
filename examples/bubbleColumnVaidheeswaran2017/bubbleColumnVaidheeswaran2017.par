@@ -30,7 +30,9 @@ boundaryTypeMap = udfDirichlet, zeroNeumann, udfDirichlet
 residualTol = 1e-6
 rho = 998.2
 viscosity = 1.0e-3
-regularization = none
+# Native NekRS HPFRT: one high mode, relaxation coefficient 500/s.
+# At dt=1e-5 s this corresponds to dt*scalingCoeff=0.005.
+regularization = hpfrt+nmodes=1+scalingCoeff=500
 
 [SCALAR ALPHA]
 boundaryTypeMap = udfDirichlet, zeroNeumann, zeroNeumann
@@ -38,28 +40,28 @@ residualTol = 1e-6
 transportCoeff = 1.0
 diffusionCoeff = 1e-5
 # NekRS native high-pass-filter relaxation. Use regularization = none to disable.
-regularization = none
+regularization = hpfrt+nmodes=1+scalingCoeff=500
 
 [SCALAR UGX]
 boundaryTypeMap = udfDirichlet, zeroNeumann, udfDirichlet
 residualTol = 1e-6
 transportCoeff = 1.0
 diffusionCoeff = 1e-5
-regularization = none
+regularization = hpfrt+nmodes=1+scalingCoeff=500
 
 [SCALAR UGY]
 boundaryTypeMap = udfDirichlet, zeroNeumann, udfDirichlet
 residualTol = 1e-6
 transportCoeff = 1.0
 diffusionCoeff =1e-5
-regularization = none
+regularization = hpfrt+nmodes=1+scalingCoeff=500
 
 [SCALAR UGZ]
 boundaryTypeMap = udfDirichlet, zeroNeumann, udfDirichlet
 residualTol = 1e-6
 transportCoeff = 1.0
 diffusionCoeff = 1e-5
-regularization = none
+regularization = hpfrt+nmodes=1+scalingCoeff=500
 
 [CASEDATA]
 rhoLiquid = 998.2
@@ -90,22 +92,6 @@ gasInitialVelocity = 0.0
 gravityX = 0.0
 gravityY = 0.0
 gravityZ = -9.81
-# High-mode Legendre bubble-basis filters. Strength 0 disables each filter.
-# Start gently; these are dimensionless per-step damping strengths (0..1).
-# Modes: 1..N-1. Native HPFRT regularization remains disabled.
-# Alpha and UG fields: filter after scalar solve, then restore scalar BCs.
-alphaExplicitFilterModes = 1
-alphaExplicitFilterStrength = 0.005
-gasVelocityExplicitFilterModes = 1
-gasVelocityExplicitFilterStrength = 0.005
-# UM: (filteredUM-UM)/dt added to momentum RHS BEFORE pressure projection.
-volumeVelocityExplicitFilterModes = 1
-volumeVelocityExplicitFilterStrength = 0.005
-# Pressure: 0 filters only the lagged P used for UG forcing (recommended);
-# 1 directly filters stored P once after each completed fluid solve.
-pressureExplicitFilterMode = 0
-pressureExplicitFilterModes = 1
-pressureExplicitFilterStrength = 0.005
 alphaFloor = 1e-6
 alphaClipEnabled = 1.0
 alphaMinimum = 0.0
@@ -141,11 +127,6 @@ gasPressureInletMaskEnabled = 0
 # the volume pressure operator used by the native NekRS velocity RHS.
 # Both raw forms are computed; this option chooses the lagged UG forcing.
 gasPressureGradientMethod = 0
-# Exponential relaxation of the selected lagged pressure gradient used by UG:
-# gradP_used^n = (1-weight)*gradP_used^(n-1) + weight*gradP_lagged^n.
-# Set enabled=0 or weight=1 to recover the unfiltered lagged gradient.
-gasPressureGradientFilterEnabled = 0
-gasPressureGradientFilterWeight = 0.2
 dragEnabled = 1.0
 bubbleDiameter = 3.0e-3
 # 0: inherited Schiller-Naumann; 1: Ishii-Chawla Eqs. (5)-(7).
