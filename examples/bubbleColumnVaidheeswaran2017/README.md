@@ -19,6 +19,8 @@ nrsmpi bubbleColumnVaidheeswaran2017 4
 
 The default is $j_g=2$ mm/s, IP ON, collision OFF, initially stationary water,
 0.05 s inlet-alpha ramp, p=4, cubature order=8, dt=1e-5 s, endTime=2 s.
+The updated default enables weak one-mode filters on alpha, UG, UM and
+lagged gas pressure forcing; Vreman AV remains OFF.
 For long-time statistics, extend endTime and collect at least 100 s of
 post-transient data, as distinct from the short smoke test. The paper's
 implicit Fluent time steps (1–8 ms) should **not** be copied directly into
@@ -27,8 +29,8 @@ CFL and perform timestep sensitivity before increasing dt.
 
 ## Mesh and boundary conditions
 
-- x: 0–0.1 m, y: 0–0.02 m, z: 0–0.30 m, gravity in -z.
-- Sparger: x=0.035–0.065 m, y=0.005–0.015 m, z=0; area 3e-4 m².
+- x: 0–0.1 m, y: -0.01–0.01 m, z: 0–0.30 m, gravity in -z.
+- Sparger: x=0.035–0.065 m, y=-0.005–0.005 m, z=0; area 3e-4 m².
 - 20 x 4 x 60 conformal Cartesian hexes, 4800 elements, 5 mm element edge.
 - Boundary ID 1: 12 faces, sparger. UG vertical Dirichlet, alpha Dirichlet,
   UM=alpha*UG (UL=0 at inlet).
@@ -42,6 +44,12 @@ does not explicitly specify the separate inlet alpha/UG values and detailed
 CFD wall/outlet conditions in section 5. These boundary choices are documented
 assumptions for the Method 2 replication; the paper uses a more elaborate
 near-wall model. The pressure variable is liquid bulk pressure, not p_g.
+
+The midplane is now y=0 (the original 20 mm thickness and sparger area are
+unchanged). The included .re2 and mesh generator use centered coordinates.
+The usrdat2 hook also translates a legacy or custom mesh by its measured
+global y midpoint, without scaling it. Use a fresh run when comparing the
+centered coordinates; old field files may still contain unshifted geometry.
 
 Regenerate the deterministic native mesh with standard-library Python:
 
@@ -161,7 +169,8 @@ case directory/run or explicitly remove startFrom and avoid mixing output.
 Initially retain low alpha numerical diffusivity 1e-5; the paper's
 high-order bounded FVM scheme itself has numerical dissipation. In NekRS,
 setting alpha diffusionCoeff=0 is an experiment, not a guarantee of
-stability. Explicit alpha filter and native HPFRT disabled, no artificial
+stability. For the original unfiltered matrix, set all four explicit filter
+strengths to 0; native HPFRT remains disabled. No artificial
 outlet damping (factor=1), alpha clipping retained with integrated correction
 reported in validation CSV. Monitor alpha extrema, gas volume/flux balance,
 clipping, gas CFL and large-scale plume deflection. Compare phase velocities,
@@ -303,3 +312,66 @@ dimensional VM matrix solutions, zero-VM limit, rest, pure phase endpoints,
 and padded arrays. It does not run native MPI/GPU NekRS or verify stability
 of the actual plume. The new coefficients and sources still require a
 full NekRS v26 case run.
+
+## High-order modal filters on all transported fields and pressure
+
+The supplied par enables a mild highest-mode filter (0.005) for the
+filter-only experiment. Vreman remains disabled. Use the following
+independent controls in CASEDATA; zero strength disables that field's
+filter (set all four to zero for the no-filter control):
+
+    alphaExplicitFilterModes = 1
+    alphaExplicitFilterStrength = 0.005
+    gasVelocityExplicitFilterModes = 1
+    gasVelocityExplicitFilterStrength = 0.005
+    volumeVelocityExplicitFilterModes = 1
+    volumeVelocityExplicitFilterStrength = 0.005
+    pressureExplicitFilterMode = 0
+    pressureExplicitFilterModes = 1
+    pressureExplicitFilterStrength = 0.005
+
+All use the existing tensor-product Legendre bubble basis. For each
+coordinate the highest selected mode has amplitude factor 1-strength,
+with quadratic taper across lower selected modes. Low polynomial modes,
+including constant and linear fields, are unchanged. A 3D tensor product
+can damp a mode in more than one coordinate. After filtering, use
+mass-weighted CG assembly. These are not physically derived viscosity
+models, and the bubble-basis alpha filter is not guaranteed to conserve
+gas volume; alpha filtering and clipping corrections remain in the
+conservation CSV.
+
+- Alpha and all three UG scalars: filter solved scalar fields in postScalar
+  once per scalar solve; restore Dirichlet values, then clip alpha and
+  refresh phase properties. UG is filtered at the same point as alpha
+  rather than modifying individual scalar solver histories.
+- UM: add (F(UM)-UM)/dt to the explicit acceleration before the native
+  momentum/pressure solve. For BDF1/EXT1 alone this has the per-step
+  decrement of the direct filter; other time integrators do not give
+  exactly the same damping. Never overwrite the projected UM with an
+  unprojected filtered field.
+- Pressure mode 0 (recommended): spatially filter a copy of the lagged P
+  field for both strong and weak gas pressure gradients, leaving the
+  native projection and stored pressure exactly as solved. Native pressure
+  and its output are unfiltered in this mode. Pressure mode 1 instead
+  filters the stored P once at the end of each completed step, restoring
+  native pressure Dirichlet nodes from the unfiltered solution. It
+  changes the discrete pressure-equation residual after the solve and
+  the pressure history; next step re-solves P. In mode 1 the UG pressure
+  gradient is not filtered a second time. Both modes are experimental.
+  The existing separate temporal pressure-gradient filter remains OFF
+  by default.
+
+For BDF1 at dt=1e-5 s, a 0.005 damping fraction is already an effective
+highest-mode relaxation rate of approximately 500/s per coordinate;
+increase cautiously, e.g. 0.01 then 0.02. If dt changes, these strengths
+are not invariant in physical time. Do not also activate native HPFRT
+unless deliberately testing the combined effect. Keep Vreman off
+initially and all other settings, including alpha baseline diffusion
+and IP/collision, identical to the unfiltered control. Filter-only
+options do not prove stability or physical convergence. In particular,
+a localized short-wave instability of the continuum two-fluid model
+can persist even with modal damping.
+
+Run `python3 tests/modal_filters.py` to check the actual filter matrix
+and tensor factors in serial C++. Full NekRS UDF compilation, GPU kernels,
+MPI assembly and the stability of the plume require a separate solver run.

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Write a Nek5000/NekRS v003 .re2 of the Vaidheeswaran (2017) plume.
 
-Coordinates in metres, vertical +z; generate 20*4*60 Cartesian hexes
+Coordinates in metres, y centered at zero, vertical +z; generate 20*4*60 Cartesian hexes
 (5 mm element edge by default). Boundary IDs: 1 sparger, 2 outlet, 3 walls.
 Only standard-library Python is required. Use --refine 2 or 4 for h refinement.
 """
@@ -29,7 +29,8 @@ def generate(path, refine=1):
             for j in range(ny):
                 for i in range(nx):
                     e += 1
-                    vertices = [((i+ii)*dx, (j+jj)*dx, (k+kk)*dx) for ii,jj,kk in corners]
+                    vertices = [((i+ii)*dx, (j+jj-ny/2)*dx, (k+kk)*dx)
+                                for ii,jj,kk in corners]
                     coords = [point[c] for c in range(3) for point in vertices]
                     f.write(struct.pack("<25d", 0., *coords))
                     # Nek face ordering: y-, x+, y+, x-, z-, z+.
@@ -54,3 +55,4 @@ if __name__ == "__main__":
     parser.add_argument("--output",type=Path,default=Path(__file__).with_name(NAME+".re2"))
     args = parser.parse_args()
     generate(args.output,args.refine)
+

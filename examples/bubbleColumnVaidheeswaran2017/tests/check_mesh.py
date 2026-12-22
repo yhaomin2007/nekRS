@@ -14,11 +14,14 @@ face_vertices=((0,1,5,4),(1,2,6,5),(2,3,7,6),(3,0,4,7),(0,3,2,1),(4,5,6,7))
 faces=Counter()
 element_faces={}
 volume=0.
+ymin, ymax = float("inf"), -float("inf")
 def near(x,y):
     assert math.isclose(x,y,rel_tol=1e-10,abs_tol=1e-13),(x,y)
 for e in range(1,n+1):
     values=struct.unpack_from("<25d",data,84+200*(e-1))[1:]
     v=[tuple(values[8*c+i] for c in range(3)) for i in range(8)]
+    ymin=min(ymin, *(point[1] for point in v))
+    ymax=max(ymax, *(point[1] for point in v))
     dx=v[1][0]-v[0][0]; dy=v[3][1]-v[0][1]; dz=v[4][2]-v[0][2]
     assert min(dx,dy,dz)>0.
     for d in (dx,dy,dz): near(d,.005)
@@ -28,6 +31,7 @@ for e in range(1,n+1):
         faces[face]+=1
         element_faces[e,f]=face
 near(volume,.1*.02*.3)
+near(ymin,-.01); near(ymax,.01); near((ymin+ymax)/2,0.)
 assert set(faces.values())=={1,2}
 pos=84+200*n
 curves,nb=struct.unpack_from("<2d",data,pos); pos+=16
@@ -45,10 +49,11 @@ for _ in range(int(nb)):
     counts[bid]+=1; areas[bid]+=area
     is_bottom=hi[2]==0.
     is_top=abs(lo[2]-.3)<1e-12
-    is_sparger=is_bottom and lo[0]>=.035-1e-12 and hi[0]<=.065+1e-12 and lo[1]>=.005-1e-12 and hi[1]<=.015+1e-12
+    is_sparger=is_bottom and lo[0]>=.035-1e-12 and hi[0]<=.065+1e-12 and lo[1]>=-.005-1e-12 and hi[1]<=.005+1e-12
     assert bid==(1 if is_sparger else 2 if is_top else 3)
 assert len(seen)==sum(v==1 for v in faces.values())
 assert pos==len(data)
 assert counts=={1:12,2:80,3:2948},counts
 near(areas[1],.0003); near(areas[2],.002); near(areas[3],.1*.3*2+.02*.3*2+.002-.0003)
 print("PASS .re2: positive Cartesian Jacobians, conformal hexes, all exterior faces, boundary IDs/areas:",dict(counts),dict(areas))
+

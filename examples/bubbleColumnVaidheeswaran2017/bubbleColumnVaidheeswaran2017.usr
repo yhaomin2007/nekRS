@@ -54,6 +54,17 @@ c-----------------------------------------------------------------------
       end
 c-----------------------------------------------------------------------
       subroutine usrdat2
+      include 'SIZE'
+      include 'TOTAL'
+      integer n
+      real ymin,ymax,ycenter
+c     Center legacy meshes too; a centered mesh has ycenter=0.
+      n = lx1*ly1*lz1*nelt
+      ymin = glmin(ym1,n)
+      ymax = glmax(ym1,n)
+      ycenter = 0.5*(ymin+ymax)
+      call cadd(ym1,-ycenter,n)
+      if (nio.eq.0) write(6,*) 'Column y shift:',-ycenter
       return
       end
 c-----------------------------------------------------------------------
@@ -65,3 +76,4 @@ c-----------------------------------------------------------------------
       integer*8 glo_num(1)
       return
       end
+
