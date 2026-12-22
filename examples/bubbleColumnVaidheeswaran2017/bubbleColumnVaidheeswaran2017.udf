@@ -151,6 +151,22 @@ void UDF_Setup0(MPI_Comm, setupAide &)
              || !std::isfinite(p.bubbleCollisionCoefficient) || p.bubbleCollisionCoefficient < 0.0,
              platform->comm.mpiComm(), EXIT_FAILURE,
              "%s", "Short-wave closures require enabled=0/1 and nonnegative finite coefficients.\n");
+  platform->par->extract("casedata", "liftenabled", p.liftEnabled);
+  platform->par->extract("casedata", "satoenabled", p.satoEnabled);
+  platform->par->extract("casedata", "satocoefficient", p.satoCoefficient);
+  platform->par->extract("casedata", "smagorinskyenabled", p.smagorinskyEnabled);
+  platform->par->extract("casedata", "smagorinskycoefficient", p.smagorinskyCoefficient);
+  platform->par->extract("casedata", "nearwallaveragingenabled", p.nearWallAveragingEnabled);
+  nekrsCheck((p.liftEnabled != 0 && p.liftEnabled != 1)
+          || (p.satoEnabled != 0 && p.satoEnabled != 1)
+          || (p.smagorinskyEnabled != 0 && p.smagorinskyEnabled != 1)
+          || (p.nearWallAveragingEnabled != 0 && p.nearWallAveragingEnabled != 1)
+          || !std::isfinite(p.satoCoefficient) || p.satoCoefficient < 0.0
+          || !std::isfinite(p.smagorinskyCoefficient) || p.smagorinskyCoefficient < 0.0
+          || !std::isfinite(p.muGas) || p.muGas <= 0.0
+          || (p.liftEnabled && p.rhoLiquid <= p.rhoGas),
+             platform->comm.mpiComm(), EXIT_FAILURE, "%s",
+             "Paper lift/Sato/Smagorinsky/near-wall options require 0/1 flags, positive physical properties, and nonnegative finite coefficients.\n");
   platform->par->extract("casedata", "driftstressenabled", p.driftStressEnabled);
   platform->par->extract("casedata", "mixtureviscouscorrectionenabled",
                          p.mixtureViscousCorrectionEnabled);
@@ -233,9 +249,15 @@ void UDF_Setup()
            p.alphaInlet*p.ugInlet*0.0003/0.002, p.dragModel,
            p.interfacialPressureEnabled, p.interfacialPressureCoefficient,
            p.bubbleCollisionEnabled, p.bubbleCollisionCoefficient);
-  if (platform->comm.mpiRank() == 0)
-    printf("Vreman AV: enabled=%d Ceta=%g momentumCorrection=%d; implicit alpha diffusion, lagged phase sources\n",
-           p.vremanDiffusionEnabled, p.vremanCoefficient, p.vremanMomentumCorrectionEnabled);
+  if (platform->comm.mpiRank() == 0) {
+    printf("Paper LES: Tomiyama lift=%d Sato=%d CBI=%g Smagorinsky=%d Cs=%g "
+           "nearWallAveraging=%d VM-consistent stress=%g\n",
+           p.liftEnabled, p.satoEnabled, p.satoCoefficient, p.smagorinskyEnabled,
+           p.smagorinskyCoefficient, p.nearWallAveragingEnabled, p.mixtureViscousCorrectionEnabled);
+    if (p.vremanDiffusionEnabled)
+      printf("Legacy Vreman AV: Ceta=%g momentumCorrection=%d\n",
+             p.vremanCoefficient, p.vremanMomentumCorrectionEnabled);
+  }
   bubbleColumnVaidheeswaran2017::initializeHistory();
   nrs->userSource = &bubbleColumnVaidheeswaran2017::addExplicitSources;
   if (platform->comm.mpiRank() == 0)

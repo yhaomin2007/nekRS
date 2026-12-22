@@ -19,8 +19,10 @@ nrsmpi bubbleColumnVaidheeswaran2017 4
 
 The default is $j_g=2$ mm/s, IP ON, collision OFF, initially stationary water,
 0.05 s inlet-alpha ramp, p=4, cubature order=8, dt=1e-5 s, endTime=2 s.
-The updated default enables native NekRS HPFRT on alpha, UG and UM;
-pressure is unfiltered and Vreman AV remains OFF.
+The default includes Tomiyama lift, Sato bubble-induced viscosity,
+Smagorinsky LES, the geometric near-wall cutoff and VM-consistent phase
+stresses. Native NekRS HPFRT on alpha, UG and UM is retained; pressure is
+unfiltered and Vreman AV remains OFF.
 For long-time statistics, extend endTime and collect at least 100 s of
 post-transient data, as distinct from the short smoke test. The paper's
 implicit Fluent time steps (1–8 ms) should **not** be copied directly into
@@ -42,8 +44,8 @@ CFL and perform timestep sensitivity before increasing dt.
 The paper specifies the domain, sparger and gas superficial velocities, but
 does not explicitly specify the separate inlet alpha/UG values and detailed
 CFD wall/outlet conditions in section 5. These boundary choices are documented
-assumptions for the Method 2 replication; the paper uses a more elaborate
-near-wall model. The pressure variable is liquid bulk pressure, not p_g.
+assumptions for the Method 2 replication; the paper uses near-wall averaging; the geometric part is implemented
+below, while the resolved no-slip walls are retained. The pressure variable is liquid bulk pressure, not p_g.
 
 The midplane is now y=0 (the original 20 mm thickness and sparger area are
 unchanged). The included .re2 and mesh generator use centered coordinates.
@@ -87,28 +89,134 @@ alphaInlet directly instead. Mesh area is validated at startup.
 
 ## Physical terms
 
-| Option | Default | Meaning |
-|---|---:|---|
-| dragEnabled | 1 | drag |
-| dragModel | 1 | 1 Ishii–Chawla paper Eq. (5)–(7); 0 inherited Schiller–Naumann |
-| surfaceTension | 0.072 | N/m (assumed air-water value) |
-| virtualMassEnabled | 1 | analytical VM |
-| virtualMassCoefficient | 0.5 | Cvm |
-| interfacialPressureEnabled | 1 | Eq. (16) |
-| interfacialPressureCoefficient | 0.25 | Cp |
-| bubbleCollisionEnabled | 0 | optional Eq. (36) |
-| bubbleCollisionCoefficient | 1.8 | Ccoll; 0.18 also discussed in paper Appendix A |
-| driftStressEnabled | 1 | required kinematic volume-average drift stress |
+The default par retains only the benchmark physical controls and required
+numerical settings. Old inlet-pressure masking, drag limiting/ramping,
+velocity clipping, outlet sponge, diffusion subtraction and Vreman AV
+options have been removed from the supplied par; their inactive defaults
+are explicit in Parameters for backward compatibility with older runs.
 
-Air/water densities, viscosities and D_b=3 mm are in the par file.
-Using rhoL=998.2, rhoG=1.2, muL=1e-3 and muG=1.8e-5 is an assumed
-room-temperature air-water property set. For the initial comparisons lift,
-wall lubrication, Sato bubble-induced viscosity and Smagorinsky LES are
-not implemented; turbulent/laminar dispersion are also absent. For strict
-comparison of Fig. 12/other measured statistics, those model differences
-must be addressed. The inherited native UM viscosity approximation remains
-default; mixtureViscousCorrectionEnabled=1 optionally corrects its base
-acceleration to the volume-weighted transformed phase stresses.
+| Model | Default | Reference |
+|---|---:|---|
+| Ishii–Chawla drag | on | Eqs. (5)–(7) |
+| Virtual mass | Cvm=0.5 | Eqs. (14)–(15) |
+| Interfacial pressure | Cp=0.25 | Eq. (16) |
+| Bubble collision | off (low jg); Ccoll=1.8 | Eq. (36) |
+| Auton/Tomiyama lift | on | Eqs. (8)–(13) |
+| Sato bubble-induced viscosity | CBI=0.6 | Eq. (19) |
+| Smagorinsky shear-induced LES | Cs=0.1 | Eq. (18) |
+| Geometric near-wall cutoff | on | companion JFE paper, Eq. (24) |
+| VM-consistent phase stresses | on | Method 2 phase inertia inverse |
+
+Air/water densities, viscosities, surface tension and D_b=3 mm are in the
+par file. The property values are an assumed room-temperature air-water
+set. Turbulent dispersion is explicitly neglected in the paper, and
+neither it nor laminar dispersion nor Antal wall lubrication is added here.
+The paper's near-wall treatment is not fully reproducible in this resolved
+wall LES: see the near-wall section below.
+
+### Lift and turbulence closures
+
+Let a=alpha, b=1-a, C=Cvm, w=UG-UL, Q=b*rhoG+C*(a*rhoG+b*rhoL).
+The liquid velocity gradient is assembled on the SEM mesh. For the lift
+law as written in the reference, use molecular liquid viscosity for Re,
+and the deformed-bubble Eotvos number:
+
+    Eo = |g|*(rhoL-rhoG)*Db^2/sigma
+    Dh = Db*(1+0.163*Eo^0.757)^(1/3)
+    Eop = |g|*(rhoL-rhoG)*Dh^2/sigma
+    f(Eop) = 0.00104*Eop^3-0.0159*Eop^2-0.0204*Eop+0.474
+    CL = min(0.288*tanh(0.121*Re), f(Eop))
+    Fg_lift = -a*rhoL*CL*(w cross curl(UL))
+    Fl_lift = -Fg_lift
+
+The intended case is 3 mm air-water bubbles; Eq. (9) is used as stated in
+the reference, not a generalized Tomiyama model for arbitrary bubble sizes.
+For fg=Fg_lift/a, the normalized VM-inverted accelerations are
+
+    Ag_lift = b*fg/Q
+    Al_lift = -a*(rhoG/rhoL)*fg/Q
+    Am_lift = a*Ag_lift+b*Al_lift
+
+Liquid effective viscosity follows Eqs. (17)–(19):
+
+    S = (grad(UL)+grad(UL)^T)/2
+    |S| = sqrt(2*S:S)
+    nuBIT = CBI*a*Db*|w|
+    nuSGS = (Cs*Delta)^2*|S|
+    nuL_eff = muL/rhoL + nuBIT + nuSGS
+
+The paper uses an FV filter width. For SEM choose Delta=V_element^(1/3)/p
+where p is the polynomial degree, mass-weighted at shared GLL nodes.
+For the original 5 mm Cartesian elements at p=4, Delta=1.25 mm. This is
+a documented SEM filter-width choice, not a claim of equivalent FV/SEM
+resolution. The solver prints the min/max Delta at startup and the maxima
+of nuBIT, nuSGS and nuL_eff at the stability-monitor interval.
+
+The three enable flags and two turbulence coefficients can be adjusted
+independently for controlled closure comparisons. The viscosity terms act
+in momentum; they are NOT directly added to the alpha diffusivity.
+
+### VM-consistent phase stress and implicit UM splitting
+
+The physical liquid and gas shear stresses are evaluated from the
+reconstructed respective phase velocities:
+
+    T_l = b*rhoL*nuL_eff*(grad(UL)+grad(UL)^T-(2/3)*div(UL)*I)
+    T_g = a*muG*(grad(UG)+grad(UG)^T-(2/3)*div(UG)*I)
+    F_l = div(T_l)
+    F_g = div(T_g)
+    f_g = F_g/a
+    f_l = F_l/b
+    A_g = ((b+C*a)*f_g+C*b*f_l)/Q
+    A_l = (C*a*f_g+b*(rhoG/rhoL+C)*f_l)/Q
+    A_m = a*A_g+b*A_l
+
+The same analytical inertia inverse is used for both phase stresses;
+denominator floors are applied at absent-phase limits. UG is advanced
+with the transformed physical stress and existing separate implicit scalar
+numerical diffusion. UM uses a positive native implicit stress coefficient
+matching the frozen-alpha, common-velocity limit of the transformed stresses:
+
+    muL_eff = rhoL*nuL_eff
+    nu_common = (a*(b+C)*muG+b*(C+b*rhoG/rhoL)*muL_eff)/Q
+    mu_native = rho_pressure*nu_common
+
+The native stress formulation is active through variableViscosity. At
+the lagged source time, subtract the native base acceleration and add the
+full transformed phase stress acceleration:
+
+    S_m,stress = A_m - div(mu_native*(grad(UM)+grad(UM)^T))/rho_pressure
+
+The base tensor uses prescribed div(UM)=0, matching the native stress
+formulation. The implicit native viscosity acts on the updated UM. The
+phase stress divergences and subtraction use assembled strong SEM operators,
+not exactly the native weak Helmholtz operator, so this remains a
+first-order lagged split rather than an exact discrete block implicit
+phase-stress solve. The explicit parts still impose a timestep restriction.
+The property callback refreshes coefficients after the scalar solve as in
+the existing Method 2 sequence.
+
+### Near-wall averaging
+
+The companion paper is Vaidheeswaran et al., *New Two-Fluid Model Near-Wall
+Averaging and Consistent Matching for Turbulent Bubbly Flows*, J. Fluids
+Eng. 139(1), [DOI:10.1115/1.4034327](https://doi.org/10.1115/1.4034327).
+Its spherical-bubble geometric cutoff is yc=1.67 Rb=0.835 Db
+(Eq. 24); lift and Sato viscosity are omitted within that layer, instead
+of using a wall lubrication force. The local distance to the nearest of
+the four vertical walls is calculated on the centered Cartesian mesh.
+For Db=3 mm, yc=2.505 mm. This hard cutoff applies only to lift and BIT,
+not SGS, molecular stress, drag, virtual mass or alpha. The lower sparger
+and top outlet are not included in the vertical-wall mask.
+
+The companion article also discusses a two-phase logarithmic wall function
+for a k-epsilon RANS model and reconstruction of the physical near-wall
+void profile. These are NOT implemented in this resolved-wall SEM LES;
+the averaged alpha is transported, and the previous no-slip phase
+velocities / zero-Neumann alpha conditions are retained. The abrupt model
+cutoff is intentional for fidelity to the geometric prescription and may
+itself need a resolved layer or a separately documented smooth sensitivity
+test in a high-order method.
 
 ### VM-coupled IP and collision
 
@@ -194,17 +302,22 @@ python3 tests/check_mesh.py
 python3 tests/analytical_virtual_mass.py
 python3 tests/startup_conditions.py
 python3 tests/short_wave_closures.py
+python3 tests/paper_les_closures.py
 ```
 
 The scripts independently verify the binary mesh and BC counts/areas, the
 actual OKL pointwise kernels (compiled as serial C++), the 28 inherited VM
 matrix cases, all three startup options and 126 IP/collision matrix cases,
 Ishii–Chawla drag, padded offsets, dilute limit and GLL inlet normalization.
+The paper LES test verifies Tomiyama lift signs, near-wall suppression, Sato
+and Smagorinsky viscosities, native common-velocity coefficient and both
+VM-transformed stress loads against independent 2x2 dimensional matrix
+inversion (288 combinations plus pure-phase/rest checks).
 Full UDF/OCCA compilation, MPI/GPU case startup and quantitative comparison
 with the paper require the actual NekRS v26 installation; no full
 simulation has been run here.
 
-## Optional Vreman (2011) artificial diffusion
+## Legacy optional Vreman (2011) artificial diffusion (off; not in default par)
 
 Reference: A.W. Vreman, *Stabilization of the Eulerian model for
 incompressible multiphase flow by artificial diffusion*, JCP 230 (2011)
@@ -212,7 +325,8 @@ incompressible multiphase flow by artificial diffusion*, JCP 230 (2011)
 Eqs. (4), (5), (12), (23), (53), (70). This is a numerical regularization,
 not turbulent dispersion or a physical collision closure.
 
-For an initial paired experiment keep all current physics, inlet conditions,
+For a separate legacy sensitivity experiment add the following options manually;
+keep all current physics, inlet conditions,
 mesh, dt, and scalar diffusion coefficients unchanged, then change only:
 
     [CASEDATA]

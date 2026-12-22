@@ -11,11 +11,11 @@
 namespace bubbleColumnVaidheeswaran2017
 {
 struct Parameters {
-  dfloat rhoLiquid;
-  dfloat rhoGas;
-  dfloat muLiquid;
-  dfloat muGas;
-  dfloat alphaInlet;
+  dfloat rhoLiquid = 998.2;
+  dfloat rhoGas = 1.2;
+  dfloat muLiquid = 1e-3;
+  dfloat muGas = 1.8e-5;
+  dfloat alphaInlet = 0.0444444444444444;
   dfloat superficialGasVelocity = 0.002; // column-area gas flux (m/s)
   int dragModel = 1; // 0: Schiller-Naumann; 1: paper Eq. (6)
   dfloat surfaceTension = 0.072;
@@ -23,38 +23,45 @@ struct Parameters {
   dfloat interfacialPressureCoefficient = 0.25;
   dfloat bubbleCollisionEnabled = 0.0;
   dfloat bubbleCollisionCoefficient = 1.8;
-  dfloat ugInlet;
+  // Physical closures of the 2017 LES paper. Coefficients are dimensionless.
+  int liftEnabled = 1;
+  int satoEnabled = 1;
+  dfloat satoCoefficient = 0.6;
+  int smagorinskyEnabled = 1;
+  dfloat smagorinskyCoefficient = 0.1;
+  int nearWallAveragingEnabled = 1;
+  dfloat ugInlet = 0.3;
   dfloat ugInitial = 0.0;
-  int initialConditionMode = 0;
+  int initialConditionMode = 1;
   dfloat sharpFrontTime = 0.05;
   dfloat alphaInitial = 0.0;
   dfloat initialPlumeHeight = 0.05;
   dfloat initialPlumeThickness = 0.01;
-  dfloat gravity[3];
-  dfloat alphaFloor;
-  dfloat alphaClippingEnabled;
-  dfloat alphaMinimum;
-  dfloat alphaMaximum;
+  dfloat gravity[3] = {0.0, 0.0, -9.81};
+  dfloat alphaFloor = 1e-6;
+  dfloat alphaClippingEnabled = 1.0;
+  dfloat alphaMinimum = 0.0;
+  dfloat alphaMaximum = 1.0;
   int vremanDiffusionEnabled = 0;
   dfloat vremanCoefficient = 0.1;
   int vremanMomentumCorrectionEnabled = 1;
-  dfloat subtractAlphaDiffusion;
-  dfloat subtractUgDiffusion[3];
-  dfloat zRampBottom;
-  dfloat zRampTop;
-  dfloat outletDampingFactor;
-  dfloat smoothGasVelocityMaskEnabled;
+  dfloat subtractAlphaDiffusion = 0.0;
+  dfloat subtractUgDiffusion[3] = {0.0, 0.0, 0.0};
+  dfloat zRampBottom = 0.27;
+  dfloat zRampTop = 0.29;
+  dfloat outletDampingFactor = 1.0;
+  dfloat smoothGasVelocityMaskEnabled = 0.0;
   int gasVelocityLowAlphaCutoffEnabled = 0;
-  dfloat gasVelocityClipEnabled;
-  dfloat gasVelocityMaximum;
-  dfloat volumeVelocityClipEnabled;
-  dfloat volumeVelocityMaximum;
-  dfloat gasMomentumCutoff;
-  dfloat gasMomentumFullyActive;
-  dfloat gasPressureEnabled;
+  dfloat gasVelocityClipEnabled = 0.0;
+  dfloat gasVelocityMaximum = 0.5;
+  dfloat volumeVelocityClipEnabled = 0.0;
+  dfloat volumeVelocityMaximum = 1.0;
+  dfloat gasMomentumCutoff = 1e-4;
+  dfloat gasMomentumFullyActive = 1e-3;
+  dfloat gasPressureEnabled = 1.0;
   int gasPressureInletMaskEnabled = 0;
   int gasPressureGradientMethod = 0;
-  dfloat dragEnabled;
+  dfloat dragEnabled = 1.0;
   dfloat mixtureDragRampEnabled = 0.0;
   int mixtureDragRampStartStep = 0;
   int mixtureDragRampSteps = 10000;
@@ -62,14 +69,14 @@ struct Parameters {
   dfloat dragAlphaCutoff = 0.0;
   dfloat dragSlipLimitEnabled = 0.0;
   dfloat dragSlipMaximum = 1.0;
-  dfloat bubbleDiameter;
-  dfloat driftStressEnabled;
-  dfloat mixtureViscousCorrectionEnabled = 0.0;
-  dfloat virtualMassEnabled;
-  dfloat virtualMassCoefficient;
-  dfloat stabilityMonitorEnabled;
-  int stabilityMonitorInterval;
-  int validationOutputInterval;
+  dfloat bubbleDiameter = 3e-3;
+  dfloat driftStressEnabled = 1.0;
+  dfloat mixtureViscousCorrectionEnabled = 1.0;
+  dfloat virtualMassEnabled = 1.0;
+  dfloat virtualMassCoefficient = 0.5;
+  dfloat stabilityMonitorEnabled = 1.0;
+  int stabilityMonitorInterval = 100;
+  int validationOutputInterval = 100;
 };
 
 static Parameters p;
@@ -101,6 +108,9 @@ static occa::kernel buildSlipSquaredKernel, addShortWaveSourcesKernel;
 static deviceMemory<dfloat> o_rhoM;
 static deviceMemory<dfloat> o_rhoPressure, o_gasPressureMobility;
 static deviceMemory<dfloat> o_muM;
+static deviceMemory<dfloat> o_filterWidth, o_wallWeight;
+static deviceMemory<dfloat> o_nuBIT, o_nuSGS, o_nuLiquidEff;
+static occa::kernel buildPaperClosuresKernel;
 static deviceMemory<dfloat> o_vremanDiffusivity, o_vremanGradAlpha;
 static deviceMemory<dfloat> o_vremanMomentumFlux, o_vremanDivMomentumFlux;
 static occa::kernel buildVremanDiffusivityKernel, buildVremanMomentumFluxKernel;
@@ -196,6 +206,7 @@ inline void registerKernels(deviceKernelProperties &kernelInfo)
     platform->kernelRequests.add(request, fileName, kernelInfo);
   } else {
     vectorMagnitudeKernel = platform->kernelRequests.load(request, "vectorMagnitude");
+    buildPaperClosuresKernel = platform->kernelRequests.load(request, "buildPaperClosures");
     buildMixtureStressCorrectionKernel = platform->kernelRequests.load(request, "buildMixtureStressCorrection");
     addMixtureStressCorrectionKernel = platform->kernelRequests.load(request, "addMixtureStressCorrection");
     reconstructGasVelocityKernel =
@@ -376,6 +387,60 @@ inline void allocate()
   o_rhoPressure.resize(offset);
   o_gasPressureMobility.resize(offset);
   o_muM.resize(offset);
+  o_filterWidth.resize(offset);
+  o_wallWeight.resize(offset);
+  o_nuBIT.resize(offset);
+  o_nuSGS.resize(offset);
+  o_nuLiquidEff.resize(offset);
+  {
+    auto mesh = nrs->meshV;
+    const MPI_Comm comm = platform->comm.mpiComm();
+    const dlong Nlocal = mesh->Nlocal;
+    std::vector<dfloat> mass(Nlocal), x(Nlocal), y(Nlocal);
+    mesh->o_LMM.copyTo(mass.data(), Nlocal);
+    mesh->o_x.copyTo(x.data(), Nlocal);
+    mesh->o_y.copyTo(y.data(), Nlocal);
+    const dfloat xmin = platform->linAlg->min(Nlocal, mesh->o_x, comm);
+    const dfloat xmax = platform->linAlg->max(Nlocal, mesh->o_x, comm);
+    const dfloat ymin = platform->linAlg->min(Nlocal, mesh->o_y, comm);
+    const dfloat ymax = platform->linAlg->max(Nlocal, mesh->o_y, comm);
+    nekrsCheck(std::abs(xmax-xmin-0.1) > 1e-8 ||
+               std::abs(ymax-ymin-0.02) > 1e-8 || mesh->N < 1,
+               comm, EXIT_FAILURE, "%s",
+               "Paper closures require rectangular 0.1 x 0.02 m cross section and p>=1.\n");
+    std::vector<dfloat> delta(offset, 0.0), wallWeight(offset, 0.0);
+    for (dlong e=0; e<mesh->Nelements; ++e) {
+      dfloat volume = 0.0;
+      for (int n=0; n<mesh->Np; ++n) volume += mass[e*mesh->Np+n];
+      // SEM analog of the FV filter width: element scale divided by p.
+      // For 5 mm cubes at p=4, delta = 1.25 mm.
+      const dfloat width = std::cbrt(volume)/mesh->N;
+      for (int n=0; n<mesh->Np; ++n) delta[e*mesh->Np+n] = width;
+    }
+    // Vaidheeswaran et al. JFE 139(1), Eq. (24): yc = 1.67 Rb.
+    // Truncate lift/Sato in the near-vertical-wall bubble layer. The
+    // bottom sparger and top outlet are not vertical near-wall layers.
+    const dfloat yc = 0.835*p.bubbleDiameter;
+    for (dlong n=0; n<Nlocal; ++n) {
+      const dfloat dWall = std::min(std::min(x[n]-xmin, xmax-x[n]),
+                                 std::min(y[n]-ymin, ymax-y[n]));
+      wallWeight[n] = (!p.nearWallAveragingEnabled || dWall >= yc) ? 1.0 : 0.0;
+    }
+    o_filterWidth.copyFrom(delta.data(), offset);
+    // Make Delta single-valued on CG interfaces (element mass weighting).
+    platform->linAlg->axmy(Nlocal, 1.0, mesh->o_LMM, o_filterWidth);
+    oogs::startFinish(o_filterWidth, 1, 0, ogsDfloat, ogsAdd, mesh->oogs);
+    platform->linAlg->axmy(Nlocal, 1.0, mesh->o_invLMM, o_filterWidth);
+    o_wallWeight.copyFrom(wallWeight.data(), offset);
+    oogs::startFinish(o_wallWeight, 1, 0, ogsDfloat, ogsMin, mesh->oogs);
+    const dfloat minDelta = platform->linAlg->min(Nlocal, o_filterWidth, comm);
+    const dfloat maxDelta = platform->linAlg->max(Nlocal, o_filterWidth, comm);
+    nekrsCheck(!(minDelta>0.0) || !std::isfinite(maxDelta), comm, EXIT_FAILURE,
+               "%s", "LES filter width must be positive and finite.\n");
+    if (platform->comm.mpiRank() == 0)
+      printf("Paper LES filter width min=%g max=%g m; vertical-wall cutoff=%g m (enabled=%d)\n",
+             minDelta, maxDelta, yc, p.nearWallAveragingEnabled);
+  }
   o_alphaDiffusionDivergence.resize(offset);
   o_ugDiffusionDivergence.resize(3 * offset);
   if (p.vremanDiffusionEnabled) {
@@ -609,6 +674,24 @@ inline void evaluatePointwiseTerms(bool refreshVreman = false)
                            o_mixtureInterphaseAcceleration,
                            o_mixtureDragSource);
 
+  // Paper's lift, Sato BIT and Smagorinsky SGS use the same lagged
+  // physical phases and VM inversion as the other momentum sources.
+  const dfloat gravityMagnitude = std::sqrt(p.gravity[0]*p.gravity[0]
+      + p.gravity[1]*p.gravity[1]+p.gravity[2]*p.gravity[2]);
+  buildPaperClosuresKernel(mesh->Nlocal, offset, p.rhoLiquid, p.rhoGas,
+      p.muLiquid, p.muGas, p.alphaFloor, p.virtualMassEnabled*p.virtualMassCoefficient,
+      p.bubbleDiameter, p.surfaceTension, gravityMagnitude,
+      p.liftEnabled, p.satoEnabled*p.satoCoefficient,
+      p.smagorinskyEnabled*p.smagorinskyCoefficient, p.mixtureViscousCorrectionEnabled,
+      alpha, o_ug, o_ul, o_gradUl, o_filterWidth, o_wallWeight, o_rhoPressure,
+      o_nuBIT, o_nuSGS, o_nuLiquidEff, o_muM,
+      o_ugSource, o_mixtureInterphaseAcceleration);
+  // Capture base stress before any legacy outlet ramp. This keeps the
+  // subtraction consistent with the positive native implicit coefficient.
+  buildMixtureStressCorrectionKernel(mesh->Nlocal, offset, p.rhoLiquid,
+      alpha, o_nuLiquidEff, o_muM, o_gradUl, o_gradUv,
+      o_liquidStress, o_baseNativeStress);
+
   // Both physical source terms use the same lagged alpha/UG/UL and VM
   // inertia coefficients as drag. Do not modify the alpha equation, native
   // pressure mobility, or o_mixtureDragSource (the latter has its own EXT history).
@@ -677,10 +760,6 @@ inline void evaluatePointwiseTerms(bool refreshVreman = false)
     platform->linAlg->axpby(mesh->Nlocal, 1.0, o_vremanDiffusivity, 1.0, diffusion);
   }
 
-  buildMixtureStressCorrectionKernel(mesh->Nlocal, offset,
-      p.rhoLiquid, p.rhoGas, p.muLiquid, p.muGas,
-      alpha, o_rhoPressure, o_gradUl, o_gradUg,
-      o_gradUv, o_liquidStress, o_baseNativeStress);
   for (int i = 0; i < 3; ++i) {
     auto stressRow = o_gasStress.slice(3 * i * offset, 3 * offset);
     auto stressDivergence = o_divGasStress.slice(i * offset, offset);
@@ -1551,6 +1630,12 @@ inline void printStabilityMonitors(double time, int tstep)
   vectorMagnitudeKernel(Nlocal, 3, offset, o_ug, o_monitorMagnitude);
   const dfloat maxUg = platform->linAlg->max(Nlocal, o_monitorMagnitude, comm);
   const dfloat gasCfl = computeGasCfl();
+  const dfloat maxBIT = platform->linAlg->max(Nlocal, o_nuBIT, comm);
+  const dfloat maxSGS = platform->linAlg->max(Nlocal, o_nuSGS, comm);
+  const dfloat maxNuL = platform->linAlg->max(Nlocal, o_nuLiquidEff, comm);
+  if (platform->comm.mpiRank() == 0)
+    printf("Paper LES step=%d time=%.8e maxNuBIT=%.8e maxNuSGS=%.8e maxNuLiquid=%.8e m^2/s\n",
+           tstep, time, maxBIT, maxSGS, maxNuL);
   if (p.vremanDiffusionEnabled) {
     const dfloat etaMax = platform->linAlg->max(Nlocal, o_vremanDiffusivity, comm);
     const dfloat etaMean = platform->linAlg->innerProd(

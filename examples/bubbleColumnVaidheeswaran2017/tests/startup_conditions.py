@@ -14,7 +14,8 @@ par.read_string("[global]\n" + (root / "bubbleColumnVaidheeswaran2017.par").read
 case = par["CASEDATA"]
 assert case.getint("initialConditionMode") == 1  # empty-column benchmark startup
 assert case.getfloat("sharpFrontTime") >= 0
-assert 0 <= case.getfloat("alphaInitial") <= 1
+inlet_alpha = case.getfloat("superficialGasVelocity")*0.002/(0.0003*case.getfloat("gasInletVelocity"))
+assert 0 <= case.getfloat("alphaInitial", fallback=inlet_alpha) <= 1
 
 okl = (root / "bubbleColumnVaidheeswaran2017Equations.okl").read_text()
 serial = okl.replace("@kernel ", "").replace("@ restrict ", "")
@@ -133,3 +134,4 @@ with tempfile.TemporaryDirectory() as td:
             "-Dp_UG_INLET=0.3", str(source), "-o", str(binary)
         ], check=True)
         subprocess.run([str(binary)], check=True)
+

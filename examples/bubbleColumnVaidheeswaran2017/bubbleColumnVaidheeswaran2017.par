@@ -4,12 +4,10 @@ userSections = CASEDATA
 polynomialOrder = 4
 # Resolve degree-8 alpha*UG products before conservative differentiation.
 cubaturePolynomialOrder = 8
-# UG scalars require a new run or a converted UG restart.
-# startFrom = bubblecolumn0.f00036
+# For restart, set startFrom to a checkpoint containing ALPHA and UG scalars.
 stopAt = endTime
 # Start with 2 s; extend to 100 s of sampling for paper comparison.
 endTime = 2
-#dt = initial=1.0e-5+targetCFL=0.01+max=1e-2
 dt = 1e-5
 timeStepper = tombo1
 checkpointInterval = 1000
@@ -38,11 +36,13 @@ regularization = hpfrt+nmodes=1+scalingCoeff=500
 boundaryTypeMap = udfDirichlet, zeroNeumann, zeroNeumann
 residualTol = 1e-6
 transportCoeff = 1.0
+# Numerical alpha diffusivity (m^2/s); not a physical dispersion closure.
 diffusionCoeff = 1e-5
 # NekRS native high-pass-filter relaxation. Use regularization = none to disable.
 regularization = hpfrt+nmodes=1+scalingCoeff=500
 
 [SCALAR UGX]
+# Native UG scalar numerical diffusion (m^2/s), additional to physical stress.
 boundaryTypeMap = udfDirichlet, zeroNeumann, udfDirichlet
 residualTol = 1e-6
 transportCoeff = 1.0
@@ -53,7 +53,7 @@ regularization = hpfrt+nmodes=1+scalingCoeff=500
 boundaryTypeMap = udfDirichlet, zeroNeumann, udfDirichlet
 residualTol = 1e-6
 transportCoeff = 1.0
-diffusionCoeff =1e-5
+diffusionCoeff = 1e-5
 regularization = hpfrt+nmodes=1+scalingCoeff=500
 
 [SCALAR UGZ]
@@ -64,107 +64,58 @@ diffusionCoeff = 1e-5
 regularization = hpfrt+nmodes=1+scalingCoeff=500
 
 [CASEDATA]
+# Air-water properties (SI units; room-temperature values).
 rhoLiquid = 998.2
 rhoGas = 1.2
 muLiquid = 1.0e-3
 muGas = 1.8e-5
-# Fresh-start modes (restart files override initialization):
-# 0 = original smooth axial plume; constant inlet alpha
-# 1 = initially gas-free column; inlet alpha ramps from 0 to alphaInlet
-# 2 = uniform alphaInitial; constant inlet alpha
-initialConditionMode = 1
-# Mode 1 only: inlet alpha cubic smoothstep duration (s); 0 = instantaneous step.
-sharpFrontTime = 0.05
-# Mode 2 only: uniform initial void fraction; if omitted, defaults to alphaInlet.
-alphaInitial = 0.0
-# Mode 0 only:
-initialPlumeHeight = 0.05
-initialPlumeThickness = 0.01
-# jg based on whole column: 0.002 (low) or 0.006 (high), m/s.
-# jg>0 derives alphaInlet from jg, column and sparger areas, and UG.
-# Set jg=0 to use alphaInlet explicitly. Rim-masked UG is area-normalized.
-superficialGasVelocity = 0.002
-alphaInlet = 0.0444444444444444
-gasInletVelocity = 0.3
-# Initial UGz (m/s): plume peak in mode 0; uniform away from no-slip walls
-# in modes 1/2. Initially liquid at rest in all modes.
-gasInitialVelocity = 0.0
-gravityX = 0.0
-gravityY = 0.0
-gravityZ = -9.81
-alphaFloor = 1e-6
-alphaClipEnabled = 1.0
-alphaMinimum = 0.0
-alphaMaximum = 1.0
-# Vreman (2011), Eq. (70), adaptive artificial volume-fraction diffusivity.
-# Enable explicitly for the test; Ceta=0.1 targets short-wave regularization.
-# Native alpha diffusionCoeff is retained as a separate numerical baseline.
-vremanDiffusionEnabled = 0
-vremanCoefficient = 0.1
-# 1: accompanying gas and volume-momentum corrections (including VM).
-# 0: alpha-only diagnostic comparison, not the consistent Vreman formulation.
-vremanMomentumCorrectionEnabled = 1
-subtractAlphaDiffusion = 0.0
-subtractUgxDiffusion = 0.0
-subtractUgyDiffusion = 0.0
-subtractUgzDiffusion = 0.0
-# Disable artificial outlet sponge for the controlled paper comparison.
-zRampBottom = 0.27
-zRampTop = 0.29
-outletDampingFactor = 1.0
-gasVelocityClipEnabled = 0.0
-gasVelocityMaximum = 0.5
-volumeVelocityClipEnabled = 0.0
-volumeVelocityMaximum = 1.0
-gasMomentumCutoff = 1e-4
-gasMomentumFullyActive = 1e-3
-gasPressureEnabled = 1.0
-# 1: suppress all UG pressure-gradient components at inlet nodes (boundary ID 1).
-# Includes shared inlet/wall corner nodes; 0 retains pressure forcing everywhere.
-gasPressureInletMaskEnabled = 0
-# Pressure gradient used in the UG source:
-# 0 = assembled strong gradient, 1 = mass-normalized weak gradient matching
-# the volume pressure operator used by the native NekRS velocity RHS.
-# Both raw forms are computed; this option chooses the lagged UG forcing.
-gasPressureGradientMethod = 0
-dragEnabled = 1.0
-bubbleDiameter = 3.0e-3
-# 0: inherited Schiller-Naumann; 1: Ishii-Chawla Eqs. (5)-(7).
-dragModel = 1
 surfaceTension = 0.072
-# Eq. (16): interfacial pressure, p_g = p_l - Cp*rhoL*|UG-UL|^2.
-interfacialPressureEnabled = 1
-interfacialPressureCoefficient = 0.25
-# Eq. (36): optional gas-phase collision stress, OFF for initial IP tests.
-bubbleCollisionEnabled = 0
-bubbleCollisionCoefficient = 1.8
-# Set to 0.0 to omit kinematic drift-stress divergence from volume momentum.
-driftStressEnabled = 1.0
-# Set to 0 for the drag-only continuum limit.
+bubbleDiameter = 3.0e-3
+gravityZ = -9.81
+
+# Gas injection: superficial velocity based on ENTIRE column cross-section.
+# Paper: 0.002 (low) or 0.006 (high) m/s.
+# Inlet alpha is calculated from superficial velocity, sparger area, and
+# prescribed mean gas velocity. The paper does not specify gasInletVelocity.
+superficialGasVelocity = 0.002
+gasInletVelocity = 0.3
+
+# Startup: 1 = initially gas-free; 2 = uniform alphaInitial.
+# Restart fields override initialization. Mode 1 ramps inlet alpha over
+# sharpFrontTime seconds; gasInitialVelocity is the initial UGz (m/s).
+initialConditionMode = 1
+sharpFrontTime = 0.05
+gasInitialVelocity = 0.0
+# alphaInitial = 0.0444444444  # mode 2 only; defaults to inlet alpha
+
+# Interfacial closures (paper Secs. 2-3). Ishii-Chawla drag always active
+# by default; Method 2 volume velocity is divergence-free.
 virtualMassEnabled = 1
 virtualMassCoefficient = 0.5
-# As in method1, UG is retained through dilute/zero-alpha regions.
-gasVelocityLowAlphaCutoffEnabled = 0
-smoothGasVelocityMaskEnabled = 0.0
-# Scalar sources/convection use EXT1; native BDF order and fluid EXT are unchanged.
-# Alpha uses cubature div(alpha*UG); UG uses cubature UG.grad(UG).
-# Gas drag is an implicit reaction with lagged mixture velocity; mixture drag stays explicit.
-# 0 disables only mixture drag; implicit UG drag and coupled VM pressure coefficients are retained.
-mixtureDragEnabled = 1.0
-# Optional linear ramp of mixture drag only, based on native timestep count.
-mixtureDragRampEnabled = 0.0
-mixtureDragRampStartStep = 0
-mixtureDragRampSteps = 10000
-# Disable drag in BOTH phase/mixture equations when alpha < this threshold.
-# 0 preserves the previous drag behavior.
-dragAlphaCutoff = 0.0
-# Limit |ug-um| ONLY in the lagged drag coefficient (m/s).
-dragSlipLimitEnabled = 0.0
-dragSlipMaximum = 1.0
-# Optional explicit two-phase stress correction in volume-mixture momentum.
-mixtureViscousCorrectionEnabled = 0.0
-# VM is eliminated analytically in the pressure and drag coefficients.
-stabilityMonitorEnabled = 1.0
+interfacialPressureEnabled = 1
+interfacialPressureCoefficient = 0.25
+# Low-flow paper comparison: IP on, collision off.
+# For the 0.006 m/s well-posed high-flow comparison, enable collision.
+bubbleCollisionEnabled = 0
+bubbleCollisionCoefficient = 1.8
+
+# Tomiyama lift, Sato bubble-induced viscosity and Smagorinsky LES.
+# Set each enable flag to 0 for controlled physical closure comparisons.
+# Viscosity acts in the phase MOMENTUM stresses, not alpha transport.
+liftEnabled = 1
+satoEnabled = 1
+satoCoefficient = 0.6
+smagorinskyEnabled = 1
+smagorinskyCoefficient = 0.1
+# Suppress lift and Sato within 0.835 Db of the four vertical walls.
+# Resolved no-slip walls retained; no Antal wall force or turbulent dispersion.
+nearWallAveragingEnabled = 1
+
+# Numerical safeguards: alphaFloor regularizes absent-phase denominators;
+# alphaClipEnabled clips to [0,1] and reports the inventory correction.
+alphaFloor = 1e-6
+alphaClipEnabled = 1
+
+# Diagnostics and integrated flux validation (intervals in timesteps).
 stabilityMonitorInterval = 100
 validationOutputInterval = 100
-
