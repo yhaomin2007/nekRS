@@ -6,8 +6,8 @@ polynomialOrder = 4
 cubaturePolynomialOrder = 8
 # For restart, set startFrom to a checkpoint containing ALPHA and UG scalars.
 stopAt = endTime
-# Start with 2 s; extend to 100 s of sampling for paper comparison.
-endTime = 2
+# Run to 4 s to examine the plume reaching the extended outlet.
+endTime = 4
 dt = 1e-5
 timeStepper = tombo1
 checkpointInterval = 1000
@@ -116,13 +116,13 @@ nearWallAveragingEnabled = 1
 alphaFloor = 1e-6
 alphaClipEnabled = 1
 
-# Outlet momentum sponge: smooth viscosity ramp from z=0.28 to 0.29 m;
-# constant enhanced viscosity from z=0.29 m to outlet at z=0.30 m.
+# Outlet momentum sponge: smooth viscosity ramp from z=0.58 to 0.59 m;
+# constant enhanced viscosity from z=0.59 m to outlet at z=0.60 m.
 # Multiplies native UM viscosity and all UG scalar numerical diffusivities.
 # Alpha diffusion and physical interfacial closures are unchanged.
 # 1 disables the sponge; 100 is the initial test value (dimensionless).
-zRampBottom = 0.28
-zRampTop = 0.29
+zRampBottom = 0.58
+zRampTop = 0.59
 outletDampingFactor = 100
 
 # Diagnostics and integrated flux validation (intervals in timesteps).

@@ -1,21 +1,28 @@
 #!/usr/bin/env python3
 """Write a Nek5000/NekRS v003 .re2 of the Vaidheeswaran (2017) plume.
 
-Coordinates in metres, y centered at zero, vertical +z; generate 20*4*60 Cartesian hexes
+Coordinates in metres, y centered at zero, vertical +z; generate 20*4*120 Cartesian hexes
 (5 mm element edge by default). Boundary IDs: 1 sparger, 2 outlet, 3 walls.
+Default height 0.60 m (use --height 0.30 for the original benchmark).
 Only standard-library Python is required. Use --refine 2 or 4 for h refinement.
 """
 import argparse
+import math
 import struct
 from pathlib import Path
 
 NAME = "bubbleColumnVaidheeswaran2017"
 
-def generate(path, refine=1):
+def generate(path, refine=1, height=0.6):
     if refine < 1:
         raise ValueError("refine must be a positive integer")
-    nx, ny, nz = 20*refine, 4*refine, 60*refine
+    nx, ny = 20*refine, 4*refine
     dx = .005/refine
+    if not math.isfinite(height) or height <= 0:
+        raise ValueError("height must be finite and positive")
+    nz = round(height/dx)
+    if nz < 1 or not math.isclose(nz*dx, height, rel_tol=1e-12, abs_tol=1e-14):
+        raise ValueError("height must be an integer multiple of the element edge")
     nel = nx*ny*nz
     # Nek preprocessor vertex ordering (bottom loop then top loop).
     corners = ((0,0,0),(1,0,0),(1,1,0),(0,1,0),
@@ -52,7 +59,8 @@ def generate(path, refine=1):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--refine",type=int,default=1)
+    parser.add_argument("--height",type=float,default=0.6,help="Column height in metres")
     parser.add_argument("--output",type=Path,default=Path(__file__).with_name(NAME+".re2"))
     args = parser.parse_args()
-    generate(args.output,args.refine)
+    generate(args.output,args.refine,args.height)
 

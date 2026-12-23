@@ -10,8 +10,8 @@ prefix = "bubbleColumnVaidheeswaran2017"
 par = configparser.ConfigParser(interpolation=None)
 par.read_string("[global]\n" + (root / (prefix+".par")).read_text())
 case = par["CASEDATA"]
-assert case.getfloat("zRampBottom") == 0.28
-assert case.getfloat("zRampTop") == 0.29
+assert case.getfloat("zRampBottom") == 0.58
+assert case.getfloat("zRampTop") == 0.59
 assert case.getfloat("outletDampingFactor") == 100
 terms = (root / (prefix+"Terms.hpp")).read_text()
 # Physical stress subtraction uses original viscosity, and scalar zero is
@@ -37,21 +37,21 @@ cpp = r'''
 using dfloat=double; using dlong=long long;
 ''' + src + r'''
 int main() {
-  double z[]={0.,.27999,.28,.2825,.285,.2875,.29,.295,.30,.31};
+  double z[]={0.,.57999,.58,.5825,.585,.5875,.59,.595,.60,.61};
   double f[12]={};
   f[10]=f[11]=-9.;
   double expected[]={1.,1.,1.,16.46875,50.5,84.53125,100.,100.,100.,100.};
-  buildOutletRampFactor(10,.28,.29,100.,z,f);
+  buildOutletRampFactor(10,.58,.59,100.,z,f);
   for(int i=0;i<10;++i) {
     assert(std::abs(f[i]-expected[i])<1e-9);
     if(i) assert(f[i]>=f[i-1]);
   }
   assert(f[10]==-9. && f[11]==-9.);
-  buildOutletRampFactor(10,.28,.29,1.,z,f);
+  buildOutletRampFactor(10,.58,.59,1.,z,f);
   for(int i=0;i<10;++i) assert(f[i]==1.);
   // Smoothstep derivative tends to zero at both ends.
-  double endpoints[]={.28,.28000001,.28999999,.29}, v[4];
-  buildOutletRampFactor(4,.28,.29,100.,endpoints,v);
+  double endpoints[]={.58,.58000001,.58999999,.59}, v[4];
+  buildOutletRampFactor(4,.58,.59,100.,endpoints,v);
   assert(std::abs(v[1]-v[0])<1e-8);
   assert(std::abs(v[3]-v[2])<1e-8);
   std::cout<<"PASS outlet ramp endpoints, monotonicity, plateau, disable and padding\n";

@@ -47,8 +47,8 @@ struct Parameters {
   int vremanMomentumCorrectionEnabled = 1;
   dfloat subtractAlphaDiffusion = 0.0;
   dfloat subtractUgDiffusion[3] = {0.0, 0.0, 0.0};
-  dfloat zRampBottom = 0.28;
-  dfloat zRampTop = 0.29;
+  dfloat zRampBottom = 0.58;
+  dfloat zRampTop = 0.59;
   dfloat outletDampingFactor = 1.0;
   dfloat smoothGasVelocityMaskEnabled = 0.0;
   int gasVelocityLowAlphaCutoffEnabled = 0;

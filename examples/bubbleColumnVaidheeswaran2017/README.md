@@ -18,7 +18,7 @@ nrsmpi bubbleColumnVaidheeswaran2017 4
 ```
 
 The default is $j_g=2$ mm/s, IP ON, collision OFF, initially stationary water,
-0.05 s inlet-alpha ramp, p=4, cubature order=8, dt=1e-5 s, endTime=2 s.
+0.05 s inlet-alpha ramp, p=4, cubature order=8, dt=1e-5 s, endTime=4 s.
 The default includes Tomiyama lift, Sato bubble-induced viscosity,
 Smagorinsky LES, the geometric near-wall cutoff and VM-consistent phase
 stresses. Native NekRS HPFRT on alpha, UG and UM is retained; pressure is
@@ -31,15 +31,23 @@ CFL and perform timestep sensitivity before increasing dt.
 
 ## Mesh and boundary conditions
 
-- x: 0–0.1 m, y: -0.01–0.01 m, z: 0–0.30 m, gravity in -z.
+- x: 0–0.1 m, y: -0.01–0.01 m, z: 0–0.60 m, gravity in -z.
 - Sparger: x=0.035–0.065 m, y=-0.005–0.005 m, z=0; area 3e-4 m².
-- 20 x 4 x 60 conformal Cartesian hexes, 4800 elements, 5 mm element edge.
+- 20 x 4 x 120 conformal Cartesian hexes, 9600 elements, 5 mm element edge.
 - Boundary ID 1: 12 faces, sparger. UG vertical Dirichlet, alpha Dirichlet,
   UM=alpha*UG (UL=0 at inlet).
 - Boundary ID 2: 80 faces, top outlet. Zero-Neumann velocity and scalars,
   native pressure outlet treatment.
-- Boundary ID 3: 2948 faces, all four vertical walls plus bottom outside
+- Boundary ID 3: 5828 faces, all four vertical walls plus bottom outside
   the sparger. No-slip both phase velocities; zero-Neumann alpha.
+
+**Outlet-backflow sensitivity test:** the original 0.30 m paper domain is
+extended to 0.60 m by appending 60 identical 5 mm element layers. The
+original lower half is unchanged and the former outlet at z=0.30 m is
+now an internal plane. This is not the original-height benchmark, and
+extension may delay/reduce backflow rather than eliminate it. Start from
+a fresh solution (the old 4800-element checkpoint cannot be directly
+restarted on the 9600-element mesh).
 
 The paper specifies the domain, sparger and gas superficial velocities, but
 does not explicitly specify the separate inlet alpha/UG values and detailed
@@ -59,6 +67,8 @@ Regenerate the deterministic native mesh with standard-library Python:
 python3 make_mesh.py
 # Optional h-refinement: separate filename (change [MESH] file to use it).
 python3 make_mesh.py --refine 2 --output bubbleColumnVaidheeswaran2017_h2.re2
+# Original paper height, for a controlled comparison (also restore ramp below).
+python3 make_mesh.py --height 0.30 --output bubbleColumnVaidheeswaran2017_H030.re2
 ```
 
 The paper's 5, 2.5, 1.25 mm FV sizes are not identical to SEM resolution. At
@@ -264,14 +274,17 @@ still need full-run validation.
 The default case includes a numerical outlet sponge to reduce the velocity
 gradients/CFL excursions when the plume first encounters the open outlet.
 
-    zRampBottom = 0.28
-    zRampTop = 0.29
+    zRampBottom = 0.58
+    zRampTop = 0.59
     outletDampingFactor = 100
 
 For s = clamp((z-zRampBottom)/(zRampTop-zRampBottom),0,1),
 the local multiplier is F = 1+(outletDampingFactor-1)*s^2*(3-2*s).
-Thus F=1 in the interior, rises smoothly from z=0.28 to 0.29 m,
-and is constant at 100 from z=0.29 to the outlet at z=0.30 m.
+Thus F=1 in the interior, rises smoothly from z=0.58 to 0.59 m,
+and is constant at 100 from z=0.59 to the outlet at z=0.60 m.
+
+For the original 0.30 m mesh, set [MESH] file to the H030 mesh and
+restore zRampBottom=0.28 and zRampTop=0.29 (or disable the sponge).
 
 The sponge multiplies the positive native implicit UM dynamic viscosity
 and the implicit UGX/UGY/UGZ scalar numerical diffusivities. With the
