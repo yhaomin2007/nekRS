@@ -47,7 +47,7 @@ struct Parameters {
   int vremanMomentumCorrectionEnabled = 1;
   dfloat subtractAlphaDiffusion = 0.0;
   dfloat subtractUgDiffusion[3] = {0.0, 0.0, 0.0};
-  dfloat zRampBottom = 0.27;
+  dfloat zRampBottom = 0.28;
   dfloat zRampTop = 0.29;
   dfloat outletDampingFactor = 1.0;
   dfloat smoothGasVelocityMaskEnabled = 0.0;
@@ -287,13 +287,14 @@ inline void allocate()
              "(minimum=%g, maximum=%g)\n",
              p.alphaMinimum,
              p.alphaMaximum);
-  nekrsCheck(p.zRampTop <= p.zRampBottom,
+  nekrsCheck(!std::isfinite(p.zRampBottom) || !std::isfinite(p.zRampTop)
+                 || p.zRampTop <= p.zRampBottom,
              platform->comm.mpiComm(),
              EXIT_FAILURE,
              "zRampTop must exceed zRampBottom (bottom=%g, top=%g)\n",
              p.zRampBottom,
              p.zRampTop);
-  nekrsCheck(p.outletDampingFactor < 1.0,
+  nekrsCheck(!std::isfinite(p.outletDampingFactor) || p.outletDampingFactor < 1.0,
              platform->comm.mpiComm(),
              EXIT_FAILURE,
              "outletDampingFactor must be at least 1, but is %g\n",
@@ -686,8 +687,9 @@ inline void evaluatePointwiseTerms(bool refreshVreman = false)
       alpha, o_ug, o_ul, o_gradUl, o_filterWidth, o_wallWeight, o_rhoPressure,
       o_nuBIT, o_nuSGS, o_nuLiquidEff, o_muM,
       o_ugSource, o_mixtureInterphaseAcceleration);
-  // Capture base stress before any legacy outlet ramp. This keeps the
-  // subtraction consistent with the positive native implicit coefficient.
+  // Capture the physical base stress before the numerical outlet sponge.
+  // Subtract only the UNRAMPED base in the explicit VM stress correction,
+  // so the extra implicit UM viscosity is retained as numerical damping.
   buildMixtureStressCorrectionKernel(mesh->Nlocal, offset, p.rhoLiquid,
       alpha, o_nuLiquidEff, o_muM, o_gradUl, o_gradUv,
       o_liquidStress, o_baseNativeStress);
@@ -710,9 +712,10 @@ inline void evaluatePointwiseTerms(bool refreshVreman = false)
   evaluateGasCubatureTransport(true);
   platform->linAlg->axpby(mesh->Nlocal, -1.0, o_gasTransport, 0.0, o_alphaSource);
 
-  // Smoothly increase the implicit mixture viscosity and all implicit scalar
-  // diffusion coefficients near the outlet. Do not scale the explicit gas
-  // viscous-stress source, which would tighten its timestep restriction.
+  // Outlet momentum sponge: scale only the implicit UM viscosity and
+  // implicit UG diffusion. Do not scale alpha diffusion, physical phase
+  // stresses or interfacial forces. The explicit VM correction above
+  // subtracts only the unramped base stress, not the added sponge.
   // Restore scalar coefficients from their original .par values first so
   // repeated userProperties() calls cannot compound the ramp factor.
   buildOutletRampFactorKernel(mesh->Nlocal,
@@ -726,8 +729,9 @@ inline void evaluatePointwiseTerms(bool refreshVreman = false)
   for (int i = 0; i < 4; ++i) {
     auto diffusion = nrs->scalar->o_diffusionCoeff(scalarNames[i]);
     diffusion.copyFrom(o_scalarDiffusionBase, mesh->Nlocal, 0, i * offset);
-    platform->linAlg->axmy(
-        mesh->Nlocal, 1.0, o_outletRampFactor, diffusion);
+    if (i > 0) // ALPHA is index zero: leave its baseline diffusion unchanged.
+      platform->linAlg->axmy(
+          mesh->Nlocal, 1.0, o_outletRampFactor, diffusion);
   }
 
   // Lag eta at the scalar source assembly, and retain that same field

@@ -20,7 +20,7 @@ for key in ("liftEnabled", "satoEnabled", "smagorinskyEnabled", "nearWallAveragi
 assert case.getfloat("satoCoefficient") == 0.6
 assert case.getfloat("smagorinskyCoefficient") == 0.1
 for key in ("vremanDiffusionEnabled", "subtractAlphaDiffusion", "mixtureDragRampEnabled",
-            "outletDampingFactor", "gasVelocityClipEnabled", "gasPressureInletMaskEnabled"):
+            "gasVelocityClipEnabled", "gasPressureInletMaskEnabled"):
     assert key not in case, key
 assert "dfloat mixtureViscousCorrectionEnabled = 1.0;" in terms
 assert "int vremanDiffusionEnabled = 0;" in terms

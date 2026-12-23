@@ -116,6 +116,15 @@ nearWallAveragingEnabled = 1
 alphaFloor = 1e-6
 alphaClipEnabled = 1
 
+# Outlet momentum sponge: smooth viscosity ramp from z=0.28 to 0.29 m;
+# constant enhanced viscosity from z=0.29 m to outlet at z=0.30 m.
+# Multiplies native UM viscosity and all UG scalar numerical diffusivities.
+# Alpha diffusion and physical interfacial closures are unchanged.
+# 1 disables the sponge; 100 is the initial test value (dimensionless).
+zRampBottom = 0.28
+zRampTop = 0.29
+outletDampingFactor = 100
+
 # Diagnostics and integrated flux validation (intervals in timesteps).
 stabilityMonitorInterval = 100
 validationOutputInterval = 100

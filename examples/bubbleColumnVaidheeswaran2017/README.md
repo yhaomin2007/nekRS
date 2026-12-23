@@ -91,7 +91,7 @@ alphaInlet directly instead. Mesh area is validated at startup.
 
 The default par retains only the benchmark physical controls and required
 numerical settings. Old inlet-pressure masking, drag limiting/ramping,
-velocity clipping, outlet sponge, diffusion subtraction and Vreman AV
+velocity clipping, diffusion subtraction and Vreman AV
 options have been removed from the supplied par; their inactive defaults
 are explicit in Parameters for backward compatibility with older runs.
 
@@ -259,6 +259,33 @@ See the parent README for the unchanged pressure, drift, drag IMEX and
 transport algorithms. The inherited time splitting/nonconservative clipping
 still need full-run validation.
 
+## Outlet momentum viscosity sponge
+
+The default case includes a numerical outlet sponge to reduce the velocity
+gradients/CFL excursions when the plume first encounters the open outlet.
+
+    zRampBottom = 0.28
+    zRampTop = 0.29
+    outletDampingFactor = 100
+
+For s = clamp((z-zRampBottom)/(zRampTop-zRampBottom),0,1),
+the local multiplier is F = 1+(outletDampingFactor-1)*s^2*(3-2*s).
+Thus F=1 in the interior, rises smoothly from z=0.28 to 0.29 m,
+and is constant at 100 from z=0.29 to the outlet at z=0.30 m.
+
+The sponge multiplies the positive native implicit UM dynamic viscosity
+and the implicit UGX/UGY/UGZ scalar numerical diffusivities. With the
+supplied UG diffusionCoeff=1e-5 m^2/s, the plateau is 1e-3 m^2/s.
+The physical phase stresses and their VM transformation are unmodified:
+the explicit UM stress correction subtracts the unramped base stress
+only, leaving the extra implicit numerical viscosity in the solve.
+ALPHA retains its original numerical diffusivity, and the pressure
+mobility, drag, lift, collision and SGS/BIT closures are unchanged.
+This is a numerical treatment, not a physical viscosity model or a
+change to the outlet boundary conditions. Set the factor to 1 for a
+no-sponge run. Test the sensitivity of the upstream plume statistics
+to its strength; stabilization of the actual outlet remains to be verified.
+
 ## Controlled test matrix
 
 Keep all other controls identical in paired runs. For each row use a fresh
@@ -278,8 +305,8 @@ Initially retain low alpha numerical diffusivity 1e-5; the paper's
 high-order bounded FVM scheme itself has numerical dissipation. In NekRS,
 setting alpha diffusionCoeff=0 is an experiment, not a guarantee of
 stability. For the original unfiltered matrix, set regularization = none
-in all five velocity/scalar sections. No artificial
-outlet damping (factor=1), alpha clipping retained with integrated correction
+in all five velocity/scalar sections. For a no-sponge reference comparison,
+set outletDampingFactor=1. Alpha clipping is retained with integrated correction
 reported in validation CSV. Monitor alpha extrema, gas volume/flux balance,
 clipping, gas CFL and large-scale plume deflection. Compare phase velocities,
 time-averaged alpha and temporal spectra over matching time windows. If
@@ -303,6 +330,7 @@ python3 tests/analytical_virtual_mass.py
 python3 tests/startup_conditions.py
 python3 tests/short_wave_closures.py
 python3 tests/paper_les_closures.py
+python3 tests/outlet_sponge.py
 ```
 
 The scripts independently verify the binary mesh and BC counts/areas, the

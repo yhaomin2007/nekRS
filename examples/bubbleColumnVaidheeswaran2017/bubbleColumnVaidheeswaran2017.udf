@@ -258,6 +258,9 @@ void UDF_Setup()
       printf("Legacy Vreman AV: Ceta=%g momentumCorrection=%d\n",
              p.vremanCoefficient, p.vremanMomentumCorrectionEnabled);
   }
+  if (platform->comm.mpiRank() == 0)
+    printf("Outlet momentum sponge: ramp z=[%g,%g] m, plateau factor=%g; UM/UG only, alpha unchanged\n",
+           p.zRampBottom, p.zRampTop, p.outletDampingFactor);
   bubbleColumnVaidheeswaran2017::initializeHistory();
   nrs->userSource = &bubbleColumnVaidheeswaran2017::addExplicitSources;
   if (platform->comm.mpiRank() == 0)
