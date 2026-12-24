@@ -92,6 +92,12 @@ void UDF_Setup0(MPI_Comm, setupAide &)
   platform->par->extract("casedata", "zrampbottom", p.zRampBottom);
   platform->par->extract("casedata", "zramptop", p.zRampTop);
   platform->par->extract("casedata", "outletdampingfactor", p.outletDampingFactor);
+  // If only the alpha factor is supplied, use the momentum ramp locations.
+  p.alphaRampBottom = p.zRampBottom;
+  p.alphaRampTop = p.zRampTop;
+  platform->par->extract("casedata", "alpharampbottom", p.alphaRampBottom);
+  platform->par->extract("casedata", "alpharamptop", p.alphaRampTop);
+  platform->par->extract("casedata", "alphadampingfactor", p.alphaDampingFactor);
   platform->par->extract("casedata",
                          "smoothgasvelocitymaskenabled",
                          p.smoothGasVelocityMaskEnabled);
@@ -259,8 +265,11 @@ void UDF_Setup()
              p.vremanCoefficient, p.vremanMomentumCorrectionEnabled);
   }
   if (platform->comm.mpiRank() == 0)
-    printf("Outlet momentum sponge: ramp z=[%g,%g] m, plateau factor=%g; UM/UG only, alpha unchanged\n",
+    printf("Outlet momentum sponge: ramp z=[%g,%g] m, plateau factor=%g; UM/UG\n",
            p.zRampBottom, p.zRampTop, p.outletDampingFactor);
+  if (platform->comm.mpiRank() == 0)
+    printf("Alpha diffusion sponge: ramp z=[%g,%g] m, plateau factor=%g\n",
+           p.alphaRampBottom, p.alphaRampTop, p.alphaDampingFactor);
   bubbleColumnVaidheeswaran2017::initializeHistory();
   nrs->userSource = &bubbleColumnVaidheeswaran2017::addExplicitSources;
   if (platform->comm.mpiRank() == 0)

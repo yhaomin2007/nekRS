@@ -119,11 +119,20 @@ alphaClipEnabled = 1
 # Outlet momentum sponge: smooth viscosity ramp from z=0.58 to 0.59 m;
 # constant enhanced viscosity from z=0.59 m to outlet at z=0.60 m.
 # Multiplies native UM viscosity and all UG scalar numerical diffusivities.
-# Alpha diffusion and physical interfacial closures are unchanged.
+# Physical interfacial closures are unchanged.
 # 1 disables the sponge; 100 is the initial test value (dimensionless).
 zRampBottom = 0.58
 zRampTop = 0.59
 outletDampingFactor = 100
+
+# Alpha numerical diffusion sponge, independent of the momentum sponge.
+# With [SCALAR ALPHA] diffusionCoeff=1e-5, the plateau is 1e-3 m^2/s.
+# 1 disables alpha ramp; if positions are omitted, use zRampBottom/Top.
+# For earlier damping in the extension try alphaRampBottom=0.28,
+# alphaRampTop=0.30 (leave the momentum sponge at the actual outlet).
+alphaRampBottom = 0.58
+alphaRampTop = 0.59
+alphaDampingFactor = 100
 
 # Diagnostics and integrated flux validation (intervals in timesteps).
 stabilityMonitorInterval = 100

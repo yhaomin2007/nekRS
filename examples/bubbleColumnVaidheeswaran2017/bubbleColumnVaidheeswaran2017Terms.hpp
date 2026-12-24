@@ -50,6 +50,9 @@ struct Parameters {
   dfloat zRampBottom = 0.58;
   dfloat zRampTop = 0.59;
   dfloat outletDampingFactor = 1.0;
+  dfloat alphaRampBottom = 0.58;
+  dfloat alphaRampTop = 0.59;
+  dfloat alphaDampingFactor = 1.0;
   dfloat smoothGasVelocityMaskEnabled = 0.0;
   int gasVelocityLowAlphaCutoffEnabled = 0;
   dfloat gasVelocityClipEnabled = 0.0;
@@ -299,6 +302,18 @@ inline void allocate()
              EXIT_FAILURE,
              "outletDampingFactor must be at least 1, but is %g\n",
              p.outletDampingFactor);
+  nekrsCheck(!std::isfinite(p.alphaRampBottom) || !std::isfinite(p.alphaRampTop)
+                 || p.alphaRampTop <= p.alphaRampBottom,
+             platform->comm.mpiComm(),
+             EXIT_FAILURE,
+             "alphaRampTop must exceed alphaRampBottom (bottom=%g, top=%g)\n",
+             p.alphaRampBottom,
+             p.alphaRampTop);
+  nekrsCheck(!std::isfinite(p.alphaDampingFactor) || p.alphaDampingFactor < 1.0,
+             platform->comm.mpiComm(),
+             EXIT_FAILURE,
+             "alphaDampingFactor must be at least 1, but is %g\n",
+             p.alphaDampingFactor);
   nekrsCheck(p.validationOutputInterval < 1,
              platform->comm.mpiComm(),
              EXIT_FAILURE,
@@ -712,12 +727,11 @@ inline void evaluatePointwiseTerms(bool refreshVreman = false)
   evaluateGasCubatureTransport(true);
   platform->linAlg->axpby(mesh->Nlocal, -1.0, o_gasTransport, 0.0, o_alphaSource);
 
-  // Outlet momentum sponge: scale only the implicit UM viscosity and
-  // implicit UG diffusion. Do not scale alpha diffusion, physical phase
-  // stresses or interfacial forces. The explicit VM correction above
-  // subtracts only the unramped base stress, not the added sponge.
+  // Outlet sponges: preserve the physical stresses and interfacial forces.
+  // The explicit VM correction above subtracts only the unramped base
+  // stress, not the added numerical UM viscosity.
   // Restore scalar coefficients from their original .par values first so
-  // repeated userProperties() calls cannot compound the ramp factor.
+  // repeated userProperties() calls cannot compound either ramp factor.
   buildOutletRampFactorKernel(mesh->Nlocal,
                               p.zRampBottom,
                               p.zRampTop,
@@ -725,18 +739,28 @@ inline void evaluatePointwiseTerms(bool refreshVreman = false)
                               mesh->o_z,
                               o_outletRampFactor);
   platform->linAlg->axmy(mesh->Nlocal, 1.0, o_outletRampFactor, o_muM);
-  const char *scalarNames[4] = {"alpha", "ugx", "ugy", "ugz"};
-  for (int i = 0; i < 4; ++i) {
+  const char *scalarNames[3] = {"ugx", "ugy", "ugz"};
+  for (int i = 0; i < 3; ++i) {
     auto diffusion = nrs->scalar->o_diffusionCoeff(scalarNames[i]);
-    diffusion.copyFrom(o_scalarDiffusionBase, mesh->Nlocal, 0, i * offset);
-    if (i > 0) // ALPHA is index zero: leave its baseline diffusion unchanged.
-      platform->linAlg->axmy(
-          mesh->Nlocal, 1.0, o_outletRampFactor, diffusion);
+    diffusion.copyFrom(o_scalarDiffusionBase, mesh->Nlocal, 0, (i + 1) * offset);
+    platform->linAlg->axmy(mesh->Nlocal, 1.0, o_outletRampFactor, diffusion);
   }
+  // Alpha has independent ramp locations and strength; reuse the ramp
+  // workspace only after the UM and UG coefficients have been multiplied.
+  // NekRS applies div(Dalpha(z)*grad(alpha)) in its implicit scalar solve.
+  buildOutletRampFactorKernel(mesh->Nlocal,
+                              p.alphaRampBottom,
+                              p.alphaRampTop,
+                              p.alphaDampingFactor,
+                              mesh->o_z,
+                              o_outletRampFactor);
+  auto alphaDiffusion = nrs->scalar->o_diffusionCoeff("alpha");
+  alphaDiffusion.copyFrom(o_scalarDiffusionBase, mesh->Nlocal, 0, 0);
+  platform->linAlg->axmy(mesh->Nlocal, 1.0, o_outletRampFactor, alphaDiffusion);
 
   // Lag eta at the scalar source assembly, and retain that same field
   // through the scalar solve, later property callbacks and diagnostics.
-  // Native alpha Helmholtz applies div((Dbase+eta)*grad(alpha)) implicitly.
+  // Native alpha Helmholtz applies div((Dbase*Falpha+eta)*grad(alpha)) implicitly.
   if (p.vremanDiffusionEnabled) {
     if (refreshVreman) {
       const dfloat g = std::sqrt(p.gravity[0]*p.gravity[0] +

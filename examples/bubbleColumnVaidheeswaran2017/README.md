@@ -269,7 +269,7 @@ See the parent README for the unchanged pressure, drift, drag IMEX and
 transport algorithms. The inherited time splitting/nonconservative clipping
 still need full-run validation.
 
-## Outlet momentum viscosity sponge
+## Outlet momentum and alpha diffusion sponges
 
 The default case includes a numerical outlet sponge to reduce the velocity
 gradients/CFL excursions when the plume first encounters the open outlet.
@@ -284,7 +284,8 @@ Thus F=1 in the interior, rises smoothly from z=0.58 to 0.59 m,
 and is constant at 100 from z=0.59 to the outlet at z=0.60 m.
 
 For the original 0.30 m mesh, set [MESH] file to the H030 mesh and
-restore zRampBottom=0.28 and zRampTop=0.29 (or disable the sponge).
+restore zRampBottom=alphaRampBottom=0.28 and
+zRampTop=alphaRampTop=0.29 (or disable both sponges).
 
 The sponge multiplies the positive native implicit UM dynamic viscosity
 and the implicit UGX/UGY/UGZ scalar numerical diffusivities. With the
@@ -292,12 +293,37 @@ supplied UG diffusionCoeff=1e-5 m^2/s, the plateau is 1e-3 m^2/s.
 The physical phase stresses and their VM transformation are unmodified:
 the explicit UM stress correction subtracts the unramped base stress
 only, leaving the extra implicit numerical viscosity in the solve.
-ALPHA retains its original numerical diffusivity, and the pressure
-mobility, drag, lift, collision and SGS/BIT closures are unchanged.
-This is a numerical treatment, not a physical viscosity model or a
-change to the outlet boundary conditions. Set the factor to 1 for a
-no-sponge run. Test the sensitivity of the upstream plume statistics
-to its strength; stabilization of the actual outlet remains to be verified.
+ALPHA now has an independently adjustable numerical diffusion sponge:
+
+    alphaRampBottom = 0.58
+    alphaRampTop = 0.59
+    alphaDampingFactor = 100
+
+The same smoothstep ramp is applied to ALPHA's original .par diffusionCoeff:
+Dalpha(z)=Dalpha_base*Falpha(z). With the supplied base 1e-5 m^2/s,
+this gives 1e-5 below z=0.58, 5.05e-4 at z=0.585, and 1e-3
+from z=0.59 to the outlet. NekRS solves the variable-coefficient
+div(Dalpha(z)*grad(alpha)) term implicitly; no explicit diffusion
+source or gradient-of-coefficient approximation is added. Each callback
+restores the original coefficient before applying the ramp, so the factor
+does not accumulate. A zero base coefficient stays zero. If alpha ramp
+locations are omitted, they inherit the momentum ramp locations; absent
+alphaDampingFactor defaults to 1 for compatibility with old .par files.
+
+If the instability first appears near the former outlet (z=0.30), before
+the plume reaches the new sponge, try alphaRampBottom=0.28 and
+alphaRampTop=0.30 without moving the momentum sponge. This deliberately
+adds diffusion over the extension and the last 0.02 m of the original
+domain; it is a separate sensitivity test, not the default.
+
+The pressure mobility, drag, lift, collision and SGS/BIT closures are
+unchanged; Vreman AV remains off. The gas-flux validation uses the actual
+ramped alpha diffusion coefficient. These are numerical treatments, not
+physical dispersion/viscosity models or changes to outlet BCs. Set
+alphaDampingFactor=1 to disable alpha damping alone, and both damping
+factors=1 to disable both sponges. Test the sensitivity of the upstream
+plume statistics to the strength and placement; stabilization remains
+to be verified.
 
 ## Controlled test matrix
 
@@ -319,7 +345,7 @@ high-order bounded FVM scheme itself has numerical dissipation. In NekRS,
 setting alpha diffusionCoeff=0 is an experiment, not a guarantee of
 stability. For the original unfiltered matrix, set regularization = none
 in all five velocity/scalar sections. For a no-sponge reference comparison,
-set outletDampingFactor=1. Alpha clipping is retained with integrated correction
+set outletDampingFactor=alphaDampingFactor=1. Alpha clipping is retained with integrated correction
 reported in validation CSV. Monitor alpha extrema, gas volume/flux balance,
 clipping, gas CFL and large-scale plume deflection. Compare phase velocities,
 time-averaged alpha and temporal spectra over matching time windows. If
